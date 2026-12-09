@@ -1,0 +1,200 @@
+{
+  "workspace": {
+    "name": "Common Ground",
+    "currency": "USD",
+    "updatedAt": "2026-12-09T12:44:19.959Z"
+  },
+  "users": [
+    {
+      "id": "usr_owner",
+      "name": "Alex",
+      "role": "Coordinator",
+      "color": "#2563eb",
+      "createdAt": "2026-12-09T12:44:19.959Z"
+    },
+    {
+      "id": "usr_partner",
+      "name": "Sam",
+      "role": "Collaborator",
+      "color": "#059669",
+      "createdAt": "2026-12-09T12:44:19.959Z"
+    }
+  ],
+  "projects": [
+    {
+      "id": "proj_general",
+      "name": "General Studio",
+      "description": "Everyday brainstorming, shared ideas, and studio operations.",
+      "color": "#1f5eff",
+      "createdBy": "usr_owner",
+      "createdAt": "2026-12-09T13:01:24.662Z"
+    },
+    {
+      "id": "proj_launch",
+      "name": "Launch Sprint",
+      "description": "Focused discussion room for deliverables, visuals, and launch budget.",
+      "color": "#0f766e",
+      "createdBy": "usr_partner",
+      "createdAt": "2026-12-09T13:01:24.662Z"
+    }
+  ],
+  "discussions": [
+    {
+      "id": "disc_1",
+      "projectId": "proj_general",
+      "userId": "usr_owner",
+      "text": "Welcome to the General Studio discussion! Use the center board to talk through ideas, drop images, or convert messages into sticky notes.",
+      "imageId": "",
+      "replyToId": "",
+      "pinned": true,
+      "createdAt": "2026-12-09T13:01:24.662Z"
+    },
+    {
+      "id": "disc_2",
+      "projectId": "proj_launch",
+      "userId": "usr_partner",
+      "text": "This is the Launch Sprint discussion space — each project keeps its own center conversation.",
+      "imageId": "",
+      "replyToId": "",
+      "pinned": true,
+      "createdAt": "2026-12-09T13:01:24.662Z"
+    }
+  ],
+  "notes": [
+    {
+      "id": "note_9ae12697-4fa",
+      "projectId": "proj_launch",
+      "title": "Sticky Note",
+      "points": [
+        {
+          "id": "pt_d26846ed-04d",
+          "text": "hi",
+          "highlighted": false
+        }
+      ],
+      "tags": [],
+      "color": "amber",
+      "pinned": true,
+      "createdBy": "usr_owner",
+      "updatedBy": "usr_owner",
+      "createdAt": "2026-12-09T13:05:29.007Z",
+      "updatedAt": "2026-12-09T13:05:29.007Z"
+    },
+    {
+      "id": "note_welcome",
+      "title": "Welcome to Common Ground",
+      "points": [
+        {
+          "id": "pt_1",
+          "text": "Switch or add users in the top-right bar to collaborate live.",
+          "highlighted": true
+        },
+        {
+          "id": "pt_2",
+          "text": "Jot quick points, assign to-dos, upload reference images, and track shared accounts.",
+          "highlighted": false
+        }
+      ],
+      "tags": [
+        "getting-started"
+      ],
+      "color": "default",
+      "pinned": true,
+      "createdBy": "usr_owner",
+      "updatedBy": "usr_owner",
+      "createdAt": "2026-12-09T12:44:19.959Z",
+      "updatedAt": "2026-12-09T12:44:19.959Z",
+      "projectId": "proj_general"
+    }
+  ],
+  "todos": [
+    {
+      "id": "todo_sample_1",
+      "title": "Set up team members in the user switcher",
+      "done": false,
+      "priority": "medium",
+      "assigneeId": "usr_owner",
+      "dueDate": "",
+      "createdBy": "usr_owner",
+      "updatedBy": "usr_owner",
+      "createdAt": "2026-12-09T12:44:19.959Z",
+      "updatedAt": "2026-12-09T12:44:19.959Z",
+      "projectId": "proj_general"
+    }
+  ],
+  "images": [],
+  "accounts": [],
+  "reels": [
+    {
+      "id": "reel_87f29e8e-856",
+      "projectId": "proj_general",
+      "title": "e",
+      "sourceType": "youtube",
+      "url": "https://www.youtube.com/embed/p0OQ5yUZZoI?enablejsapi=1&playsinline=1",
+      "originalUrl": "https://www.youtube.com/watch?v=p0OQ5yUZZoI",
+      "storedName": "",
+      "originalName": "",
+      "mimeType": "",
+      "size": 0,
+      "createdBy": "usr_partner",
+      "createdAt": "2026-12-09T13:01:44.303Z"
+    }
+  ],
+  "reelStates": {
+    "proj_general": {
+      "activeReelId": "reel_87f29e8e-856",
+      "playing": false,
+      "currentTime": 0,
+      "updatedAt": "2026-12-09T13:01:44.303Z",
+      "updatedBy": "usr_partner"
+    }
+  },
+  "schedule": [
+    {
+      "id": "sch_1",
+      "projectId": "proj_general",
+      "date": "2026-12-09",
+      "time": "10:20",
+      "title": "Team Sync & Review",
+      "subtitle": "Walk through sticky points, pending tasks, and recent uploads.",
+      "createdBy": "usr_owner",
+      "createdAt": "2026-12-09T13:01:24.662Z"
+    },
+    {
+      "id": "sch_2",
+      "projectId": "proj_launch",
+      "date": "2026-12-09",
+      "time": "14:00",
+      "title": "Budget & Deliverables Check",
+      "subtitle": "Verify account ledger entries and final launch assets.",
+      "createdBy": "usr_partner",
+      "createdAt": "2026-12-09T13:01:24.662Z"
+    }
+  ],
+  "activity": [
+    {
+      "id": "act_7def0529-0a5",
+      "userId": "usr_owner",
+      "action": "created",
+      "entityType": "note",
+      "summary": "Pinned sticky \"Sticky Note\" (1 points)",
+      "createdAt": "2026-12-09T13:05:29.007Z"
+    },
+    {
+      "id": "act_941e01d7-d98",
+      "userId": "usr_partner",
+      "action": "added",
+      "entityType": "reel",
+      "summary": "Shared reel link \"e\"",
+      "createdAt": "2026-12-09T13:01:44.303Z"
+    },
+    {
+      "id": "act_init",
+      "userId": "usr_owner",
+      "action": "initialized",
+      "entityType": "workspace",
+      "summary": "Workspace created and ready for collaborators",
+      "createdAt": "2026-12-09T12:44:19.959Z"
+    }
+  ]
+}

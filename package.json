@@ -1,0 +1,11 @@
+{
+  "name": "common-ground",
+  "version": "1.0.0",
+  "description": "Common Ground — Multi-user collaborative workstation for jot points, to-do lists, images, and shared accounts.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests"
+  },
+  "license": "MIT"
+}
