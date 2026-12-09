@@ -70,6 +70,11 @@ function escapeCsvCell(value) {
 
 function createApp({ dataDir, publicDir }) {
   const store = new WorkspaceStore(dataDir);
+  let storeReady;
+  const ensureStoreReady = () => {
+    if (!storeReady) storeReady = store.init();
+    return storeReady;
+  };
   const sseClients = new Set();
   const activePresence = new Map(); // clientId -> { clientId, userId, lastSeen }
 
@@ -155,6 +160,7 @@ function createApp({ dataDir, publicDir }) {
 
   const server = http.createServer(async (req, res) => {
     try {
+      await ensureStoreReady();
       const url = new URL(req.url, 'http://localhost');
       const pathname = decodeURIComponent(url.pathname);
       const actorId = req.headers['x-user-id'] ? String(req.headers['x-user-id']) : undefined;
@@ -550,7 +556,7 @@ function createApp({ dataDir, publicDir }) {
     server,
     store,
     async start(port = Number(process.env.PORT) || 3456, host = '0.0.0.0') {
-      await store.init();
+      await ensureStoreReady();
       await new Promise((resolve) => server.listen(port, host, resolve));
       return server.address();
     },
@@ -566,12 +572,13 @@ function createApp({ dataDir, publicDir }) {
   };
 }
 
+const rootDir = __dirname;
+const app = createApp({
+  dataDir: path.join(rootDir, 'data'),
+  publicDir: path.join(rootDir, 'public'),
+});
+
 if (require.main === module) {
-  const rootDir = __dirname;
-  const app = createApp({
-    dataDir: path.join(rootDir, 'data'),
-    publicDir: path.join(rootDir, 'public'),
-  });
   const port = Number(process.env.PORT) || 3456;
   app.start(port, '0.0.0.0').then((addr) => {
     const nets = os.networkInterfaces();
@@ -591,4 +598,5 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createApp };
+module.exports = app.server;
+module.exports.createApp = createApp;
