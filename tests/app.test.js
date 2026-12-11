@@ -276,6 +276,100 @@ test('Common Ground multi-user workstation full lifecycle', async () => {
     });
     assert.equal(delReelRes.status, 200);
 
+    // 6d. Multiple Account Books
+    const bookRes = await fetch(`${ctx.baseUrl}/api/books`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-User-Id': jordan.id },
+      body: JSON.stringify({ name: 'Travel Book', icon: 'TB', color: '#0891b2' }),
+    });
+    assert.equal(bookRes.status, 201);
+    const { book } = await bookRes.json();
+    assert.equal(book.icon, 'TB');
+
+    const bookAccRes = await fetch(`${ctx.baseUrl}/api/accounts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-User-Id': jordan.id },
+      body: JSON.stringify({
+        projectId: project.id,
+        bookId: book.id,
+        type: 'expense',
+        title: 'Train Ticket',
+        amount: 60,
+        memberId: jordan.id,
+      }),
+    });
+    assert.equal(bookAccRes.status, 201);
+    const { entry: bookEntry } = await bookAccRes.json();
+    assert.equal(bookEntry.bookId, book.id);
+
+    const bookCsvRes = await fetch(`${ctx.baseUrl}/api/accounts/export.csv?bookId=${book.id}`);
+    const bookCsv = await bookCsvRes.text();
+    assert.match(bookCsv, /Train Ticket/);
+    assert.doesNotMatch(bookCsv, /Client Deposit/);
+
+    const delBookRes = await fetch(`${ctx.baseUrl}/api/books/${book.id}`, {
+      method: 'DELETE',
+      headers: { 'X-User-Id': jordan.id },
+    });
+    assert.equal(delBookRes.status, 200);
+
+    // 6e. Documents Pool upload & delete
+    const docRes = await fetch(`${ctx.baseUrl}/api/documents/upload`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain',
+        'X-File-Name': encodeURIComponent('notes.txt'),
+        'X-Title': encodeURIComponent('Project Brief'),
+        'X-Project-Id': project.id,
+        'X-User-Id': jordan.id,
+      },
+      body: Buffer.from('Common Ground shared doc content', 'utf8'),
+    });
+    assert.equal(docRes.status, 201);
+    const { document: uploadedDoc } = await docRes.json();
+    assert.equal(uploadedDoc.ext, 'TXT');
+
+    const docGetRes = await fetch(`${ctx.baseUrl}${uploadedDoc.url}`);
+    assert.equal(docGetRes.status, 200);
+
+    const delDocRes = await fetch(`${ctx.baseUrl}/api/documents/${uploadedDoc.id}`, {
+      method: 'DELETE',
+      headers: { 'X-User-Id': jordan.id },
+    });
+    assert.equal(delDocRes.status, 200);
+
+    // 6f. Interactive Whiteboard shapes, undo & clear
+    const wbAddRes = await fetch(`${ctx.baseUrl}/api/whiteboard`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-User-Id': jordan.id },
+      body: JSON.stringify({
+        projectId: project.id,
+        type: 'rect',
+        color: '#f39c12',
+        width: 4,
+        x1: 20,
+        y1: 20,
+        x2: 140,
+        y2: 90,
+      }),
+    });
+    assert.equal(wbAddRes.status, 201);
+
+    const wbUndoRes = await fetch(`${ctx.baseUrl}/api/whiteboard/undo`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-User-Id': jordan.id },
+      body: JSON.stringify({ projectId: project.id }),
+    });
+    assert.equal(wbUndoRes.status, 200);
+    assert.ok((await wbUndoRes.json()).removedId);
+
+    const wbClearRes = await fetch(`${ctx.baseUrl}/api/whiteboard/clear`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-User-Id': jordan.id },
+      body: JSON.stringify({ projectId: project.id }),
+    });
+    assert.equal(wbClearRes.status, 200);
+
     // 7. Delete image and verify upload cleanup
     const delImgRes = await fetch(`${ctx.baseUrl}/api/images/${image.id}`, {
       method: 'DELETE',

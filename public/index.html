@@ -3,451 +3,539 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Common Ground — Collaborative Whiteboard &amp; Ledger</title>
+  <title>Common Ground — Interactive Whiteboard &amp; Multi-Book Workstation</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="board-viewport">
-    <!-- Top Studio Bar -->
-    <header class="topbar">
-      <div class="brand-group">
-        <div class="brand-mark" aria-hidden="true">CG</div>
-        <div>
-          <div class="brand-title-row">
-            <h1 id="workspace-title">Common Ground</h1>
-            <span class="live-pill" id="live-status" title="Real-time sync status">
-              <span class="live-dot"></span>
-              <span id="live-status-text">Connecting</span>
-            </span>
-          </div>
-          <p class="brand-subtitle">Whiteboard · Sticky points · Project discussions · Schedule · Account book</p>
+  <!-- Floating Top-Right Profile Icon (No Top Navbar!) -->
+  <div class="floating-profile-wrap">
+    <button type="button" class="profile-fab" id="profile-fab-btn" title="Profile, Projects & Layout">
+      <span class="profile-fab-initials" id="profile-fab-initials">AL</span>
+      <span class="profile-live-dot" id="live-status-dot" title="Live sync status"></span>
+    </button>
+
+    <div class="profile-popover hidden" id="profile-popover" role="dialog" aria-label="User & Workspace Menu">
+      <div class="popover-section">
+        <div class="popover-head">
+          <strong id="workspace-title">Common Ground</strong>
+          <span class="live-status-text" id="live-status-text">Connecting</span>
+        </div>
+        <div class="presence-strip" id="presence-strip"></div>
+      </div>
+
+      <div class="popover-section">
+        <label for="active-user-select" class="popover-label">Active User</label>
+        <div class="popover-row">
+          <select id="active-user-select"></select>
+          <button type="button" class="btn btn-accent btn-sm" id="add-user-btn">+ Member</button>
         </div>
       </div>
 
-      <!-- Project Switcher Strip -->
-      <div class="project-bar" aria-label="Projects">
-        <span class="project-bar-label">Projects:</span>
-        <div class="project-pills" id="project-pills"></div>
-        <button type="button" class="btn btn-ghost btn-sm" id="add-project-btn" title="Create a new project discussion space">+ Project</button>
+      <div class="popover-section">
+        <span class="popover-label">Layout &amp; Appearance</span>
+        <div class="popover-btn-grid">
+          <button type="button" class="btn btn-dark btn-sm" id="toggle-free-layout-btn">Free Drag Mode</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="reset-layout-btn">Reset Layout</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="settings-btn">Settings</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="theme-toggle-btn">Theme</button>
+        </div>
       </div>
+    </div>
+  </div>
 
-      <div class="topbar-actions">
-        <div class="presence-strip" id="presence-strip" title="Collaborators online"></div>
-
-        <div class="user-switcher">
-          <label for="active-user-select" class="sr-only">Active user</label>
-          <span class="user-avatar-dot" id="active-user-dot"></span>
-          <select id="active-user-select" class="user-select"></select>
-          <button type="button" class="btn btn-ghost btn-sm" id="add-user-btn" title="Add a collaborator">+ Member</button>
+  <!-- Main Rearrangeable Whiteboard Workspace -->
+  <main class="workspace-grid" id="workspace-grid" aria-label="Common Ground Whiteboard">
+    <!-- COLUMN 1 (LEFT): STICKY NOTES (2-COL) + MEDIA POOL (IMAGES/DOCS/REELS) + TO-DO -->
+    <div class="grid-column" data-col="left" id="col-left">
+      <!-- Widget: Sticky Notes (2 rows / 2 columns on left) -->
+      <section class="bento-card board-widget" data-widget-id="stickies" draggable="false">
+        <div class="widget-bar">
+          <div class="widget-title-left">
+            <span class="drag-grip" title="Drag to move this panel">⋮⋮</span>
+            <span aria-hidden="true">📌</span>
+            <h2>Sticky Notes</h2>
+            <span class="count-pill" id="badge-notes">0</span>
+          </div>
+          <div class="widget-actions">
+            <button type="button" class="scope-chip active" id="notes-scope-btn">This Project</button>
+            <button type="button" class="btn btn-accent btn-sm" id="toggle-new-sticky-btn">+ Sticky</button>
+            <button type="button" class="resize-step-btn" title="Cycle panel width/height">⤢</button>
+          </div>
         </div>
 
-        <button type="button" class="btn btn-ghost btn-sm" id="settings-btn" title="Workspace settings">Settings</button>
-        <button type="button" class="btn btn-ghost btn-sm" id="theme-toggle-btn" title="Toggle theme">Theme</button>
-      </div>
-    </header>
-
-    <!-- Unified Whiteboard Surface -->
-    <main class="whiteboard-canvas" aria-label="Collaborative Whiteboard">
-      <!-- LEFT CORNER: STICKY NOTES + DARK BENTO ASSETS CARD + TO-DO / IMAGES PAD -->
-      <aside class="board-corner-left">
-        <!-- Sticky Notes Zone -->
-        <section class="bento-card sticky-zone">
-          <div class="zone-header">
-            <div class="zone-title-wrap">
-              <span class="pin-icon" aria-hidden="true">📌</span>
-              <h2>Sticky Notes</h2>
-              <span class="count-pill" id="badge-notes">0</span>
-            </div>
-            <div class="zone-controls">
-              <button type="button" class="scope-chip active" id="notes-scope-btn" title="Toggle Current Project / All Projects">This Project</button>
-              <button type="button" class="btn btn-accent btn-sm" id="toggle-new-sticky-btn">+ Sticky</button>
-            </div>
+        <form id="note-form" class="sticky-composer hidden">
+          <input type="text" id="note-title" placeholder="Sticky title..." maxlength="140" />
+          <textarea id="note-points" rows="2" placeholder="Jot points (one per line)..."></textarea>
+          <div class="sticky-composer-row">
+            <select id="note-color" aria-label="Sticky color">
+              <option value="amber">Yellow</option>
+              <option value="mint">Mint</option>
+              <option value="sky">Sky</option>
+              <option value="rose">Pink</option>
+            </select>
+            <input type="text" id="note-tags" placeholder="Tags (comma)" />
+            <label class="checkbox-inline"><input type="checkbox" id="note-pinned" checked /><span>Pin</span></label>
           </div>
+          <div class="btn-row">
+            <button type="submit" class="btn btn-accent btn-sm">Stick</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="cancel-new-sticky-btn">Cancel</button>
+          </div>
+        </form>
 
-          <form id="note-form" class="sticky-composer hidden">
-            <input type="text" id="note-title" placeholder="Sticky title..." maxlength="140" />
-            <textarea id="note-points" rows="3" placeholder="Jot points (one per line)..."></textarea>
-            <div class="sticky-composer-row">
-              <select id="note-color" aria-label="Sticky color">
-                <option value="amber">Yellow</option>
-                <option value="mint">Mint</option>
-                <option value="sky">Sky</option>
-                <option value="rose">Pink</option>
-              </select>
-              <input type="text" id="note-tags" placeholder="Tags (comma)" />
-              <label class="checkbox-inline" title="Pin to top">
-                <input type="checkbox" id="note-pinned" checked />
-                <span>Pin</span>
-              </label>
-            </div>
-            <div class="btn-row">
-              <button type="submit" class="btn btn-accent btn-sm">Stick to Board</button>
-              <button type="button" class="btn btn-ghost btn-sm" id="cancel-new-sticky-btn">Cancel</button>
-            </div>
+        <!-- Two-Column Sticky Notes Grid -->
+        <div class="sticky-wall-2col" id="notes-grid"></div>
+      </section>
+
+      <!-- Widget: Pool for Images, Documents, Reels with separate icons -->
+      <section class="bento-card board-widget" data-widget-id="pool" draggable="false">
+        <div class="widget-bar">
+          <div class="widget-title-left">
+            <span class="drag-grip" title="Drag to move this panel">⋮⋮</span>
+            <h2>Media &amp; Files Pool</h2>
+          </div>
+          <div class="widget-actions">
+            <button type="button" class="resize-step-btn" title="Cycle panel size">⤢</button>
+          </div>
+        </div>
+
+        <!-- Separate Icon Tabs for Images, Documents, Reels -->
+        <div class="pool-icon-tabs" role="tablist">
+          <button type="button" class="pool-icon-btn active" data-pool="images" title="Images Pool">
+            <span class="pool-svg-icon">🖼️</span>
+            <span>Images</span>
+            <span class="count-pill" id="badge-images">0</span>
+          </button>
+          <button type="button" class="pool-icon-btn" data-pool="documents" title="Documents Pool">
+            <span class="pool-svg-icon">📄</span>
+            <span>Docs</span>
+            <span class="count-pill" id="badge-docs">0</span>
+          </button>
+          <button type="button" class="pool-icon-btn" data-pool="reels" title="Reels Pool">
+            <span class="pool-svg-icon">🎬</span>
+            <span>Reels</span>
+            <span class="count-pill" id="badge-reels">0</span>
+          </button>
+        </div>
+
+        <!-- Images Pool Panel -->
+        <div class="pool-panel active" id="pool-images">
+          <div class="mini-dropzone" id="image-dropzone" tabindex="0">
+            <input type="file" id="image-file-input" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml" multiple hidden />
+            <button type="button" class="btn btn-accent btn-sm" id="image-pick-btn">+ Upload Image</button>
+            <input type="text" id="image-caption-input" placeholder="Caption (optional)" maxlength="240" />
+          </div>
+          <div class="polaroid-grid" id="images-grid"></div>
+        </div>
+
+        <!-- Documents Pool Panel -->
+        <div class="pool-panel" id="pool-documents">
+          <div class="mini-dropzone" id="doc-dropzone" tabindex="0">
+            <input type="file" id="doc-file-input" multiple hidden />
+            <button type="button" class="btn btn-dark btn-sm" id="doc-pick-btn">+ Upload Document</button>
+            <input type="text" id="doc-title-input" placeholder="Document title (optional)" maxlength="140" />
+          </div>
+          <ul class="doc-list" id="docs-list"></ul>
+        </div>
+
+        <!-- Reels Pool Panel -->
+        <div class="pool-panel" id="pool-reels">
+          <form id="pool-reel-form" class="pool-reel-form">
+            <input type="url" id="pool-reel-url" placeholder="Paste YouTube Shorts / MP4 / Reel URL..." />
+            <button type="submit" class="btn btn-accent btn-sm">Add</button>
           </form>
-
-          <div class="sticky-wall" id="notes-grid"></div>
-        </section>
-
-        <!-- Dark Bento Summary Card (inspired by reference "To be Reviewed!" card) -->
-        <section class="dark-bento-card" aria-label="Quick Assets Overview">
-          <div class="dark-bento-head">
-            <span class="dark-bento-sub">Project Snapshot</span>
-            <h3>Board Assets</h3>
+          <div class="btn-row" style="justify-content:space-between;">
+            <button type="button" class="btn btn-dark btn-sm" id="pool-upload-reel-btn">⬆ Upload Video</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="pool-open-theater-btn">▶ Open Watch Together</button>
           </div>
-          <div class="dark-bento-grid">
-            <button type="button" class="dark-tile" id="tile-stickies-btn">
-              <span class="tile-icon">📝</span>
-              <strong id="tile-notes-count">0</strong>
-              <span>Sticky Notes</span>
-            </button>
-            <button type="button" class="dark-tile" id="tile-images-btn">
-              <span class="tile-icon">🖼️</span>
-              <strong id="tile-images-count">0</strong>
-              <span>Images</span>
-            </button>
-            <button type="button" class="dark-tile" id="tile-accounts-btn">
-              <span class="tile-icon">📒</span>
-              <strong id="tile-accounts-count">0</strong>
-              <span>Book Entries</span>
-            </button>
-            <button type="button" class="dark-tile dark-tile-orange" id="tile-quick-upload-btn" title="Upload an image">
-              <span class="tile-plus">+</span>
-              <span>Add Image</span>
-            </button>
-          </div>
-        </section>
-
-        <!-- Bottom-Left Corner Pad: To-Do List & Pinned Images -->
-        <section class="bento-card corner-pad">
-          <div class="pad-tabs">
-            <button type="button" class="pad-tab active" data-pad="todos">
-              To-Do Pad <span class="count-pill" id="badge-todos">0</span>
-            </button>
-            <button type="button" class="pad-tab" data-pad="images">
-              Images <span class="count-pill" id="badge-images">0</span>
-            </button>
-          </div>
-
-          <!-- To-Do Pad -->
-          <div class="pad-panel active" id="pad-todos">
-            <form id="todo-form" class="pad-todo-form">
-              <input type="text" id="todo-title" placeholder="Add a to-do item..." maxlength="240" required />
-              <select id="todo-priority" aria-label="Priority">
-                <option value="medium">Med</option>
-                <option value="high">High</option>
-                <option value="low">Low</option>
-              </select>
-              <select id="todo-assignee" aria-label="Assignee">
-                <option value="">Anyone</option>
-              </select>
-              <button type="submit" class="btn btn-dark btn-sm">+</button>
-            </form>
-            <div class="pad-todo-meta">
-              <div class="filter-pills" id="todo-filter-pills">
-                <button type="button" class="pill active" data-filter="all">All</button>
-                <button type="button" class="pill" data-filter="open">Open</button>
-                <button type="button" class="pill" data-filter="done">Done</button>
-                <button type="button" class="pill" data-filter="mine">Mine</button>
-              </div>
-              <span id="todo-progress-label" class="muted-text">0/0</span>
-            </div>
-            <ul class="pad-todo-list" id="todo-list"></ul>
-          </div>
-
-          <!-- Pinned Images Pad -->
-          <div class="pad-panel" id="pad-images">
-            <div class="mini-dropzone" id="image-dropzone" tabindex="0">
-              <input type="file" id="image-file-input" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml" multiple hidden />
-              <span>Drop image or </span>
-              <button type="button" class="btn btn-accent btn-sm" id="image-pick-btn">Upload</button>
-              <input type="text" id="image-caption-input" placeholder="Caption (optional)" maxlength="240" />
-            </div>
-            <div class="polaroid-grid" id="images-grid"></div>
-          </div>
-        </section>
-      </aside>
-
-      <!-- CENTER: BENTO WELCOME + KPI CARDS + WEEK STRIP + PER-PROJECT DISCUSSION + TEAM -->
-      <section class="board-center-column" aria-label="Project Hub and Discussion">
-        <!-- Welcome & 3 Bento KPI Cards (Reference-inspired) -->
-        <div class="bento-card center-hero-card">
-          <div class="hero-top-row">
-            <div>
-              <h2 class="hero-greeting" id="hero-greeting">Welcome back, Alex!</h2>
-              <p class="hero-sub" id="hero-sub">Make sure you're ready · Discussing General Studio</p>
-            </div>
-            <div class="hero-actions">
-              <button type="button" class="btn btn-accent btn-sm" id="hero-reels-btn" title="Watch reels together with your team">🎬 Watch Reels (<span id="badge-reels">0</span>)</button>
-              <button type="button" class="btn btn-ghost btn-sm" id="edit-project-btn" title="Edit or remove project">Edit Project</button>
-            </div>
-          </div>
-
-          <div class="hero-kpi-grid">
-            <article class="hero-kpi kpi-orange">
-              <div class="hero-kpi-top">
-                <span>Sticky Points</span>
-                <span class="kpi-arrow" aria-hidden="true">↗</span>
-              </div>
-              <strong id="kpi-sticky-points">0</strong>
-              <small>Jotted on corner sticky notes</small>
-            </article>
-            <article class="hero-kpi kpi-charcoal">
-              <div class="hero-kpi-top">
-                <span>Open To-Dos</span>
-                <span class="kpi-arrow" aria-hidden="true">↗</span>
-              </div>
-              <strong id="kpi-todos-open">0</strong>
-              <small>Tasks awaiting completion</small>
-            </article>
-            <article class="hero-kpi kpi-charcoal">
-              <div class="hero-kpi-top">
-                <span>Done</span>
-                <span class="kpi-arrow" aria-hidden="true">↗</span>
-              </div>
-              <strong id="kpi-todos-done">0</strong>
-              <small>Completed project tasks</small>
-            </article>
-          </div>
-
-          <!-- 7-Day Week Strip (Reference Calendar Strip) -->
-          <div class="week-strip" id="week-strip" aria-label="Week calendar"></div>
-        </div>
-
-        <!-- CENTER DISCUSSION STAGE (Differs per project!) -->
-        <div class="bento-card board-center-discussion">
-          <div class="discussion-header">
-            <div class="discussion-project-info">
-              <span class="project-color-bar" id="active-project-color"></span>
-              <div>
-                <div class="discussion-title-row">
-                  <h2 id="active-project-name">General Studio</h2>
-                  <span class="discussion-badge">Center Discussion</span>
-                </div>
-                <p class="discussion-desc" id="active-project-desc">Everyday brainstorming and team discussion.</p>
-              </div>
-            </div>
-            <div class="discussion-header-actions">
-              <button type="button" class="btn btn-dark btn-sm" id="toggle-reels-btn">🎬 Watch Together</button>
-              <input type="search" id="discussion-search" class="compact-search" placeholder="Search discussion..." />
-            </div>
-          </div>
-
-          <!-- WATCH REELS TOGETHER THEATER -->
-          <div class="reels-theater hidden" id="reels-theater">
-            <div class="reels-stage">
-              <div class="reel-player-shell">
-                <div class="reel-reactions-overlay" id="reel-reactions-overlay" aria-hidden="true"></div>
-                <video id="reel-video-player" class="reel-media hidden" controls playsinline></video>
-                <iframe id="reel-iframe-player" class="reel-media hidden" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen title="Shared Reel Player"></iframe>
-                <div id="reel-empty-player" class="reel-empty-state">
-                  <strong>Watch Reels Together</strong>
-                  <span>Upload a short video (MP4/WebM) or paste a YouTube Shorts / Video link on the right to watch in sync!</span>
-                </div>
-              </div>
-              <div class="reel-sync-bar">
-                <span class="muted-text" id="reel-sync-status">Ready to sync</span>
-                <div class="reel-sync-controls">
-                  <button type="button" class="btn btn-accent btn-sm" id="reel-play-all-btn">▶ Play All</button>
-                  <button type="button" class="btn btn-secondary btn-sm" id="reel-pause-all-btn">⏸ Pause All</button>
-                  <div class="reel-react-row">
-                    <button type="button" class="react-btn" data-emoji="❤️">❤️</button>
-                    <button type="button" class="react-btn" data-emoji="🔥">🔥</button>
-                    <button type="button" class="react-btn" data-emoji="😂">😂</button>
-                    <button type="button" class="react-btn" data-emoji="👏">👏</button>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div class="reels-sidebar">
-              <div class="reels-sidebar-head">
-                <strong>Reel Queue</strong>
-                <button type="button" class="btn btn-ghost btn-sm" id="close-reels-btn">Hide</button>
-              </div>
-              <form id="reel-link-form" class="reel-add-form">
-                <input type="text" id="reel-title-input" placeholder="Reel title (optional)" maxlength="120" />
-                <div class="reel-url-row">
-                  <input type="url" id="reel-url-input" placeholder="Paste YouTube Shorts / MP4 / Vimeo URL..." />
-                  <button type="submit" class="btn btn-accent btn-sm">Add</button>
-                </div>
-              </form>
-              <div class="reel-upload-row">
-                <input type="file" id="reel-file-input" accept="video/mp4,video/webm,video/quicktime,video/ogg" hidden />
-                <button type="button" class="btn btn-dark btn-sm" id="reel-upload-btn" style="width:100%;">⬆ Upload Video Reel (MP4 / WebM)</button>
-                <span class="muted-text" style="font-size:0.69rem;">Uploaded clips &amp; direct MP4s sync Play/Pause/Seek across all users.</span>
-              </div>
-              <div class="reel-queue-list" id="reel-queue-list"></div>
-            </div>
-          </div>
-
-          <div class="pinned-banner hidden" id="pinned-discussion-bar"></div>
-
-          <div class="discussion-feed" id="discussion-feed"></div>
-
-          <form id="discussion-form" class="discussion-composer">
-            <div class="composer-reply-bar hidden" id="reply-preview-bar">
-              <span id="reply-preview-text">Replying to...</span>
-              <button type="button" class="btn btn-ghost btn-sm" id="cancel-reply-btn">✕</button>
-            </div>
-            <div class="composer-attach-bar hidden" id="attach-preview-bar">
-              <span id="attach-preview-text">Attached image</span>
-              <button type="button" class="btn btn-ghost btn-sm" id="cancel-attach-btn">✕</button>
-            </div>
-            <div class="composer-main-row">
-              <input type="file" id="discussion-image-input" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml" hidden />
-              <button type="button" class="btn btn-secondary btn-sm" id="discussion-attach-btn" title="Attach an image to this message">📷 Image</button>
-              <input type="text" id="discussion-input" placeholder="Discuss this project with your team..." maxlength="2000" />
-              <button type="submit" class="btn btn-accent">Post</button>
-            </div>
-            <div class="composer-hint-row">
-              <span class="muted-text" id="quick-actor-label">Posting as Alex</span>
-              <span class="muted-text">Tip: Use “→ Sticky” or “→ To-Do” on any message to pin it to the corner</span>
-            </div>
-          </form>
-        </div>
-
-        <!-- Team / Recently Active Members (Reference "Recently Contact" style) -->
-        <div class="bento-card team-strip-card">
-          <div class="team-strip-header">
-            <h3>Collaborators</h3>
-            <span class="muted-text">Click to switch active profile</span>
-          </div>
-          <div class="team-cards-grid" id="team-cards-grid"></div>
+          <ul class="doc-list" id="pool-reels-list"></ul>
         </div>
       </section>
 
-      <!-- RIGHT SIDE: SCHEDULE CARD + BOUND ACCOUNT BOOK -->
-      <aside class="board-book-right" aria-label="Schedule and Accounts Ledger Book">
-        <!-- Schedule Card (Reference top-right card) -->
-        <section class="bento-card schedule-card">
-          <div class="schedule-header">
-            <div>
-              <h2>Schedule</h2>
-              <p class="muted-text" id="schedule-subtitle">0 Sessions</p>
-            </div>
-            <button type="button" class="btn btn-accent btn-sm" id="toggle-schedule-form-btn">+ Session</button>
+      <!-- Widget: To-Do List Pad -->
+      <section class="bento-card board-widget" data-widget-id="todos" draggable="false">
+        <div class="widget-bar">
+          <div class="widget-title-left">
+            <span class="drag-grip" title="Drag to move this panel">⋮⋮</span>
+            <span aria-hidden="true">✅</span>
+            <h2>To-Do List</h2>
+            <span class="count-pill" id="badge-todos">0</span>
           </div>
-
-          <form id="schedule-form" class="schedule-form hidden">
-            <div class="schedule-form-row">
-              <input type="time" id="sch-time" value="10:30" required />
-              <input type="date" id="sch-date" required />
-            </div>
-            <input type="text" id="sch-title" placeholder="Session or meeting title..." maxlength="120" required />
-            <input type="text" id="sch-subtitle" placeholder="Topic / details (optional)" maxlength="200" />
-            <div class="btn-row">
-              <button type="submit" class="btn btn-dark btn-sm">Add to Schedule</button>
-              <button type="button" class="btn btn-ghost btn-sm" id="cancel-schedule-form-btn">Cancel</button>
-            </div>
-          </form>
-
-          <div class="schedule-list" id="schedule-list"></div>
-        </section>
-
-        <!-- Bound Ledger Book -->
-        <div class="ledger-book">
-          <div class="book-spine" aria-hidden="true"></div>
-          <div class="book-bookmark" aria-hidden="true"></div>
-
-          <div class="book-page">
-            <div class="book-header">
-              <div>
-                <span class="book-stamp">ACCOUNTS LEDGER</span>
-                <h2 class="book-title">Cash &amp; Expense Book</h2>
-              </div>
-              <div class="book-header-controls">
-                <button type="button" class="scope-chip active" id="accounts-scope-btn" title="Toggle Current Project / All Books">This Project</button>
-                <a id="accounts-export-link" href="/api/accounts/export.csv" class="book-link-btn" title="Download CSV">CSV</a>
-              </div>
-            </div>
-
-            <div class="book-summary-strip">
-              <div class="book-stat">
-                <span>Credit (+)</span>
-                <strong class="ink-income" id="acc-total-income">$0.00</strong>
-              </div>
-              <div class="book-stat">
-                <span>Debit (−)</span>
-                <strong class="ink-expense" id="acc-total-expense">$0.00</strong>
-              </div>
-              <div class="book-stat">
-                <span>Balance</span>
-                <strong id="acc-net-balance">$0.00</strong>
-              </div>
-            </div>
-
-            <div class="book-filter-row">
-              <input type="search" id="acc-search" placeholder="Filter book entries..." />
-              <select id="acc-filter-type" aria-label="Filter type">
-                <option value="all">All</option>
-                <option value="income">Credit (+)</option>
-                <option value="expense">Debit (−)</option>
-              </select>
-              <select id="acc-filter-member" aria-label="Filter member">
-                <option value="all">All</option>
-              </select>
-            </div>
-
-            <div class="book-ruled-area">
-              <div class="book-margin-line" aria-hidden="true"></div>
-              <table class="book-table">
-                <thead>
-                  <tr>
-                    <th>Date</th>
-                    <th>Particulars</th>
-                    <th class="num-col">Credit</th>
-                    <th class="num-col">Debit</th>
-                    <th class="actions-col"></th>
-                  </tr>
-                </thead>
-                <tbody id="accounts-tbody"></tbody>
-              </table>
-            </div>
-
-            <div class="book-pagination">
-              <button type="button" class="book-page-btn" id="book-prev-btn">‹ Prev Page</button>
-              <span id="book-page-indicator" class="book-page-num">Page 1 of 1</span>
-              <button type="button" class="book-page-btn" id="book-next-btn">Next Page ›</button>
-            </div>
-
-            <div class="book-members-strip" id="member-ledger-list"></div>
-
-            <form id="account-form" class="book-entry-form">
-              <div class="book-form-title">
-                <span id="account-form-heading">Write Entry in Book</span>
-                <button type="button" class="book-link-btn hidden" id="account-cancel-edit-btn">Cancel Edit</button>
-              </div>
-              <input type="hidden" id="account-edit-id" value="" />
-              <div class="book-form-grid">
-                <select id="acc-type" aria-label="Entry type">
-                  <option value="expense">Debit (Expense)</option>
-                  <option value="income">Credit (Income)</option>
-                </select>
-                <input type="number" id="acc-amount" min="0.01" step="0.01" placeholder="Amount" required />
-                <input type="date" id="acc-date" required />
-                <input type="text" id="acc-title" placeholder="Particulars / description..." maxlength="160" required class="span-2" />
-                <input type="text" id="acc-category" list="acc-category-list" placeholder="Category" maxlength="40" />
-                <datalist id="acc-category-list">
-                  <option value="General"></option>
-                  <option value="Supplies"></option>
-                  <option value="Software"></option>
-                  <option value="Travel"></option>
-                  <option value="Utilities"></option>
-                  <option value="Client Payment"></option>
-                  <option value="Sales"></option>
-                  <option value="Reimbursement"></option>
-                </datalist>
-                <select id="acc-member" aria-label="Member"></select>
-                <input type="text" id="acc-notes" placeholder="Notes / receipt # (optional)" maxlength="500" class="span-2" />
-                <button type="submit" class="btn btn-accent btn-sm" id="account-submit-btn">Write Entry</button>
-              </div>
-            </form>
+          <div class="widget-actions">
+            <span id="todo-progress-label" class="muted-text">0/0</span>
+            <button type="button" class="resize-step-btn" title="Cycle panel size">⤢</button>
           </div>
         </div>
-      </aside>
-    </main>
-  </div>
+        <form id="todo-form" class="pad-todo-form">
+          <input type="text" id="todo-title" placeholder="Add a to-do item..." maxlength="240" required />
+          <select id="todo-priority" aria-label="Priority">
+            <option value="medium">Med</option>
+            <option value="high">High</option>
+            <option value="low">Low</option>
+          </select>
+          <select id="todo-assignee" aria-label="Assignee">
+            <option value="">Anyone</option>
+          </select>
+          <button type="submit" class="btn btn-dark btn-sm">+</button>
+        </form>
+        <div class="filter-pills" id="todo-filter-pills">
+          <button type="button" class="pill active" data-filter="all">All</button>
+          <button type="button" class="pill" data-filter="open">Open</button>
+          <button type="button" class="pill" data-filter="done">Done</button>
+          <button type="button" class="pill" data-filter="mine">Mine</button>
+        </div>
+        <ul class="pad-todo-list" id="todo-list"></ul>
+      </section>
+    </div>
+
+    <!-- COLUMN 2 (CENTER): INTERACTIVE WHITEBOARD WITH SHAPES + DISCUSSION + WATCH REELS + KPIs -->
+    <div class="grid-column" data-col="center" id="col-center">
+      <!-- Widget: Center Interactive Whiteboard with Shapes & Drawing -->
+      <section class="bento-card board-widget" data-widget-id="whiteboard" draggable="false">
+        <div class="widget-bar wb-header-bar">
+          <div class="widget-title-left">
+            <span class="drag-grip" title="Drag to move this panel">⋮⋮</span>
+            <h2>Whiteboard Workspace</h2>
+          </div>
+          <!-- Compact Project Switcher (replaces top navbar project tabs!) -->
+          <div class="project-pills" id="project-pills"></div>
+          <div class="widget-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="add-project-btn">+ Project</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="edit-project-btn">Edit</button>
+            <button type="button" class="resize-step-btn" title="Cycle panel size">⤢</button>
+          </div>
+        </div>
+
+        <!-- Whiteboard Shapes & Drawing Toolbar -->
+        <div class="wb-toolbar" id="wb-toolbar">
+          <div class="wb-tools-group">
+            <button type="button" class="wb-tool active" data-tool="pen" title="Freehand Pen">✏️ Pen</button>
+            <button type="button" class="wb-tool" data-tool="rect" title="Rectangle">⬜ Rect</button>
+            <button type="button" class="wb-tool" data-tool="circle" title="Circle / Oval">⚪ Circle</button>
+            <button type="button" class="wb-tool" data-tool="diamond" title="Diamond">◇ Diamond</button>
+            <button type="button" class="wb-tool" data-tool="line" title="Line">╱ Line</button>
+            <button type="button" class="wb-tool" data-tool="arrow" title="Arrow">↗ Arrow</button>
+            <button type="button" class="wb-tool" data-tool="text" title="Add Text Label">T Text</button>
+          </div>
+          <div class="wb-style-group">
+            <input type="color" id="wb-color" value="#22272a" title="Shape / Ink Color" class="wb-color-picker" />
+            <select id="wb-width" class="wb-width-select" title="Stroke width">
+              <option value="2">Thin</option>
+              <option value="3" selected>Med</option>
+              <option value="6">Bold</option>
+            </select>
+            <button type="button" class="btn btn-ghost btn-sm" id="wb-undo-btn" title="Undo last shape">↩ Undo</button>
+            <button type="button" class="btn btn-danger btn-sm" id="wb-clear-btn" title="Clear board">Clear</button>
+          </div>
+        </div>
+
+        <div class="wb-canvas-wrap">
+          <canvas id="wb-canvas" width="900" height="360"></canvas>
+          <span class="wb-canvas-hint">Draw shapes &amp; diagrams live with your team for <strong id="wb-project-label">General Studio</strong></span>
+        </div>
+      </section>
+
+      <!-- Widget: Center Project Discussion + Watch Reels Together -->
+      <section class="bento-card board-widget board-center-discussion" data-widget-id="discussion" draggable="false">
+        <div class="widget-bar discussion-header">
+          <div class="discussion-project-info">
+            <span class="drag-grip" title="Drag to move this panel">⋮⋮</span>
+            <span class="project-color-bar" id="active-project-color"></span>
+            <div>
+              <div class="discussion-title-row">
+                <h2 id="active-project-name">General Studio</h2>
+                <span class="discussion-badge">Discussion</span>
+              </div>
+              <p class="discussion-desc" id="active-project-desc">Shared discussion for this project.</p>
+            </div>
+          </div>
+          <div class="widget-actions">
+            <button type="button" class="btn btn-dark btn-sm" id="toggle-reels-btn">🎬 Watch Together</button>
+            <input type="search" id="discussion-search" class="compact-search" placeholder="Search..." />
+            <button type="button" class="resize-step-btn" title="Cycle panel size">⤢</button>
+          </div>
+        </div>
+
+        <!-- WATCH REELS TOGETHER THEATER -->
+        <div class="reels-theater hidden" id="reels-theater">
+          <div class="reels-stage">
+            <div class="reel-player-shell">
+              <div class="reel-reactions-overlay" id="reel-reactions-overlay" aria-hidden="true"></div>
+              <video id="reel-video-player" class="reel-media hidden" controls playsinline></video>
+              <iframe id="reel-iframe-player" class="reel-media hidden" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen title="Shared Reel Player"></iframe>
+              <div id="reel-empty-player" class="reel-empty-state">
+                <strong>Watch Reels Together</strong>
+                <span>Upload an MP4/WebM video or paste a YouTube Shorts / Video link on the right.</span>
+              </div>
+            </div>
+            <div class="reel-sync-bar">
+              <span class="muted-text" id="reel-sync-status">Ready to sync</span>
+              <div class="reel-sync-controls">
+                <button type="button" class="btn btn-accent btn-sm" id="reel-play-all-btn">▶ Play All</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="reel-pause-all-btn">⏸ Pause All</button>
+                <div class="reel-react-row">
+                  <button type="button" class="react-btn" data-emoji="❤️">❤️</button>
+                  <button type="button" class="react-btn" data-emoji="🔥">🔥</button>
+                  <button type="button" class="react-btn" data-emoji="😂">😂</button>
+                  <button type="button" class="react-btn" data-emoji="👏">👏</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="reels-sidebar">
+            <div class="reels-sidebar-head">
+              <strong>Reel Queue</strong>
+              <button type="button" class="btn btn-ghost btn-sm" id="close-reels-btn">Hide</button>
+            </div>
+            <form id="reel-link-form" class="reel-add-form">
+              <input type="text" id="reel-title-input" placeholder="Reel title (optional)" maxlength="120" />
+              <div class="reel-url-row">
+                <input type="url" id="reel-url-input" placeholder="Paste YouTube Shorts / MP4 / Vimeo URL..." />
+                <button type="submit" class="btn btn-accent btn-sm">Add</button>
+              </div>
+            </form>
+            <div class="reel-upload-row">
+              <input type="file" id="reel-file-input" accept="video/mp4,video/webm,video/quicktime,video/ogg" hidden />
+              <button type="button" class="btn btn-dark btn-sm" id="reel-upload-btn" style="width:100%;">⬆ Upload Video Reel</button>
+            </div>
+            <div class="reel-queue-list" id="reel-queue-list"></div>
+          </div>
+        </div>
+
+        <div class="pinned-banner hidden" id="pinned-discussion-bar"></div>
+        <div class="discussion-feed" id="discussion-feed"></div>
+
+        <form id="discussion-form" class="discussion-composer">
+          <div class="composer-reply-bar hidden" id="reply-preview-bar">
+            <span id="reply-preview-text">Replying to...</span>
+            <button type="button" class="btn btn-ghost btn-sm" id="cancel-reply-btn">✕</button>
+          </div>
+          <div class="composer-attach-bar hidden" id="attach-preview-bar">
+            <span id="attach-preview-text">Attached image</span>
+            <button type="button" class="btn btn-ghost btn-sm" id="cancel-attach-btn">✕</button>
+          </div>
+          <div class="composer-main-row">
+            <input type="file" id="discussion-image-input" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml" hidden />
+            <button type="button" class="btn btn-secondary btn-sm" id="discussion-attach-btn" title="Attach image">📷</button>
+            <input type="text" id="discussion-input" placeholder="Discuss this project with your team..." maxlength="2000" />
+            <button type="submit" class="btn btn-accent">Post</button>
+          </div>
+          <div class="composer-hint-row">
+            <span class="muted-text" id="quick-actor-label">Posting as Alex</span>
+            <span class="muted-text">Use “→ Sticky” or “→ To-Do” on any message</span>
+          </div>
+        </form>
+      </section>
+
+      <!-- Widget: Bento KPIs, Week Calendar & Collaborators -->
+      <section class="bento-card board-widget center-hero-card" data-widget-id="kpis" draggable="false">
+        <div class="widget-bar">
+          <div class="widget-title-left">
+            <span class="drag-grip" title="Drag to move this panel">⋮⋮</span>
+            <h2 class="hero-greeting" id="hero-greeting">Welcome back, Alex!</h2>
+          </div>
+          <div class="widget-actions">
+            <button type="button" class="resize-step-btn" title="Cycle panel size">⤢</button>
+          </div>
+        </div>
+
+        <div class="hero-kpi-grid">
+          <article class="hero-kpi kpi-orange">
+            <div class="hero-kpi-top"><span>Sticky Points</span><span class="kpi-arrow">↗</span></div>
+            <strong id="kpi-sticky-points">0</strong>
+          </article>
+          <article class="hero-kpi kpi-charcoal">
+            <div class="hero-kpi-top"><span>Open To-Dos</span><span class="kpi-arrow">↗</span></div>
+            <strong id="kpi-todos-open">0</strong>
+          </article>
+          <article class="hero-kpi kpi-charcoal">
+            <div class="hero-kpi-top"><span>Done</span><span class="kpi-arrow">↗</span></div>
+            <strong id="kpi-todos-done">0</strong>
+          </article>
+        </div>
+
+        <div class="week-strip" id="week-strip" aria-label="Week calendar"></div>
+        <div class="team-cards-grid" id="team-cards-grid"></div>
+      </section>
+    </div>
+
+    <!-- COLUMN 3 (RIGHT): MULTI-BOOK ACCOUNT LEDGER (WITH CIRCULAR BOOK ICONS ON RIGHT) + SCHEDULE -->
+    <div class="grid-column" data-col="right" id="col-right">
+      <!-- Widget: Bound Account Book + Circular Book Icons Rail -->
+      <section class="board-widget book-widget-shell" data-widget-id="book" draggable="false">
+        <div class="book-with-rail">
+          <!-- The Bound Book -->
+          <div class="ledger-book">
+            <div class="book-spine" aria-hidden="true"></div>
+            <div class="book-bookmark" aria-hidden="true"></div>
+
+            <div class="book-page">
+              <div class="book-header">
+                <div class="widget-title-left">
+                  <span class="drag-grip" title="Drag to move this book">⋮⋮</span>
+                  <div>
+                    <span class="book-stamp" id="active-book-stamp">ACCOUNT BOOK</span>
+                    <h2 class="book-title" id="active-book-name">Main Ledger</h2>
+                  </div>
+                </div>
+                <div class="book-header-controls">
+                  <button type="button" class="scope-chip active" id="accounts-scope-btn">This Project</button>
+                  <a id="accounts-export-link" href="/api/accounts/export.csv" class="book-link-btn" title="Download CSV">CSV</a>
+                  <button type="button" class="book-link-btn hidden" id="delete-book-btn" title="Delete this book">🗑️</button>
+                  <button type="button" class="resize-step-btn" title="Cycle panel size">⤢</button>
+                </div>
+              </div>
+
+              <div class="book-summary-strip">
+                <div class="book-stat">
+                  <span>Credit (+)</span>
+                  <strong class="ink-income" id="acc-total-income">$0.00</strong>
+                </div>
+                <div class="book-stat">
+                  <span>Debit (−)</span>
+                  <strong class="ink-expense" id="acc-total-expense">$0.00</strong>
+                </div>
+                <div class="book-stat">
+                  <span>Balance</span>
+                  <strong id="acc-net-balance">$0.00</strong>
+                </div>
+              </div>
+
+              <div class="book-filter-row">
+                <input type="search" id="acc-search" placeholder="Filter entries..." />
+                <select id="acc-filter-type" aria-label="Filter type">
+                  <option value="all">All</option>
+                  <option value="income">Credit (+)</option>
+                  <option value="expense">Debit (−)</option>
+                </select>
+                <select id="acc-filter-member" aria-label="Filter member">
+                  <option value="all">All</option>
+                </select>
+              </div>
+
+              <div class="book-ruled-area">
+                <div class="book-margin-line" aria-hidden="true"></div>
+                <table class="book-table">
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Particulars</th>
+                      <th class="num-col">Credit</th>
+                      <th class="num-col">Debit</th>
+                      <th class="actions-col"></th>
+                    </tr>
+                  </thead>
+                  <tbody id="accounts-tbody"></tbody>
+                </table>
+              </div>
+
+              <div class="book-pagination">
+                <button type="button" class="book-page-btn" id="book-prev-btn">‹ Prev</button>
+                <span id="book-page-indicator" class="book-page-num">Page 1 of 1</span>
+                <button type="button" class="book-page-btn" id="book-next-btn">Next ›</button>
+              </div>
+
+              <div class="book-members-strip" id="member-ledger-list"></div>
+
+              <form id="account-form" class="book-entry-form">
+                <div class="book-form-title">
+                  <span id="account-form-heading">Write Entry in Book</span>
+                  <button type="button" class="book-link-btn hidden" id="account-cancel-edit-btn">Cancel</button>
+                </div>
+                <input type="hidden" id="account-edit-id" value="" />
+                <div class="book-form-grid">
+                  <select id="acc-type" aria-label="Entry type">
+                    <option value="expense">Debit (Expense)</option>
+                    <option value="income">Credit (Income)</option>
+                  </select>
+                  <input type="number" id="acc-amount" min="0.01" step="0.01" placeholder="Amount" required />
+                  <input type="date" id="acc-date" required />
+                  <input type="text" id="acc-title" placeholder="Particulars / description..." maxlength="160" required class="span-2" />
+                  <input type="text" id="acc-category" list="acc-category-list" placeholder="Category" maxlength="40" />
+                  <datalist id="acc-category-list">
+                    <option value="General"></option>
+                    <option value="Supplies"></option>
+                    <option value="Software"></option>
+                    <option value="Travel"></option>
+                    <option value="Utilities"></option>
+                    <option value="Client Payment"></option>
+                    <option value="Sales"></option>
+                    <option value="Reimbursement"></option>
+                  </datalist>
+                  <select id="acc-member" aria-label="Member"></select>
+                  <input type="text" id="acc-notes" placeholder="Notes / receipt # (optional)" maxlength="500" class="span-2" />
+                  <button type="submit" class="btn btn-accent btn-sm" id="account-submit-btn">Write Entry</button>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <!-- Circular Book Icons Rail on the Right of the Book -->
+          <div class="book-circles-rail" aria-label="Switch Account Books">
+            <div id="book-circles-list" class="book-circles-list"></div>
+            <button type="button" class="book-circle-add" id="add-book-btn" title="Add a new Account Book">+</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Widget: Schedule -->
+      <section class="bento-card board-widget schedule-card" data-widget-id="schedule" draggable="false">
+        <div class="widget-bar">
+          <div class="widget-title-left">
+            <span class="drag-grip" title="Drag to move this panel">⋮⋮</span>
+            <h2>Schedule</h2>
+            <span class="muted-text" id="schedule-subtitle">0 Sessions</span>
+          </div>
+          <div class="widget-actions">
+            <button type="button" class="btn btn-accent btn-sm" id="toggle-schedule-form-btn">+ Session</button>
+            <button type="button" class="resize-step-btn" title="Cycle panel size">⤢</button>
+          </div>
+        </div>
+
+        <form id="schedule-form" class="schedule-form hidden">
+          <div class="schedule-form-row">
+            <input type="time" id="sch-time" value="10:30" required />
+            <input type="date" id="sch-date" required />
+          </div>
+          <input type="text" id="sch-title" placeholder="Session or meeting title..." maxlength="120" required />
+          <input type="text" id="sch-subtitle" placeholder="Topic / details (optional)" maxlength="200" />
+          <div class="btn-row">
+            <button type="submit" class="btn btn-dark btn-sm">Add</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="cancel-schedule-form-btn">Cancel</button>
+          </div>
+        </form>
+
+        <div class="schedule-list" id="schedule-list"></div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Add Book Modal -->
+  <dialog id="book-modal" class="modal">
+    <form method="dialog" id="book-form" class="modal-card">
+      <div class="card-header">
+        <h2>New Account Book</h2>
+        <button type="button" class="btn btn-ghost btn-sm" id="close-book-modal">✕</button>
+      </div>
+      <div class="stack-form">
+        <div class="field">
+          <label for="book-name-input">Book Name</label>
+          <input type="text" id="book-name-input" placeholder="e.g. Travel Expenses, Client A..." maxlength="50" required />
+        </div>
+        <div class="field">
+          <label for="book-icon-input">Circle Label (1–3 letters)</label>
+          <input type="text" id="book-icon-input" placeholder="e.g. TE (auto from name if empty)" maxlength="3" />
+        </div>
+        <div class="field">
+          <label for="book-color-input">Circle &amp; Cover Color</label>
+          <input type="color" id="book-color-input" value="#0f766e" />
+        </div>
+        <div class="btn-row">
+          <button type="submit" class="btn btn-accent">Create Book</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
 
   <!-- Add Member Modal -->
   <dialog id="member-modal" class="modal">
@@ -491,7 +579,7 @@
         </div>
         <div class="field">
           <label for="project-desc-input">Discussion Topic / Goal</label>
-          <textarea id="project-desc-input" rows="2" placeholder="What is this project center discussion for?" maxlength="200"></textarea>
+          <textarea id="project-desc-input" rows="2" placeholder="What is this project for?" maxlength="200"></textarea>
         </div>
         <div class="field">
           <label for="project-color-input">Project Accent Color</label>

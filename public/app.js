@@ -15,7 +15,10 @@
     notes: [],
     todos: [],
     images: [],
+    documents: [],
+    books: [],
     accounts: [],
+    whiteboard: {},
     reels: [],
     reelStates: {},
     schedule: [],
@@ -25,11 +28,12 @@
 
   let activeUserId = localStorage.getItem('cg_user_id') || '';
   let activeProjectId = localStorage.getItem('cg_project_id') || '';
-  let activePad = localStorage.getItem('cg_pad') || 'todos';
+  let activeBookId = localStorage.getItem('cg_book_id') || '';
+  let activePool = localStorage.getItem('cg_pool') || 'images';
   let selectedDate = new Date().toISOString().slice(0, 10);
   let todoFilter = 'all';
   let notesProjectOnly = true;
-  let accountsProjectOnly = true;
+  let accountsProjectOnly = false;
   let reelsOpen = false;
   let applyingRemoteReelSync = false;
   let loadedReelKey = '';
@@ -39,6 +43,36 @@
   let replyToId = '';
   let attachedImageId = '';
   let eventSource = null;
+
+  // Whiteboard drawing state
+  let wbTool = 'pen';
+  let wbDrawing = false;
+  let wbStart = { x: 0, y: 0 };
+  let wbCurrent = { x: 0, y: 0 };
+  let wbPenPoints = [];
+
+  // Layout rearrange state
+  const DEFAULT_LAYOUT = {
+    freeMode: false,
+    columns: {
+      left: ['stickies', 'pool', 'todos'],
+      center: ['whiteboard', 'discussion', 'kpis'],
+      right: ['book', 'schedule'],
+    },
+    sizes: {},
+    freeRects: {},
+  };
+
+  let layoutState = (() => {
+    try {
+      const raw = localStorage.getItem('cg_layout_v3');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.columns) return parsed;
+      }
+    } catch {}
+    return structuredClone(DEFAULT_LAYOUT);
+  })();
 
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -76,6 +110,10 @@
     return state.projects.find((p) => p.id === activeProjectId) || state.projects[0] || { id: '', name: 'General', description: '', color: '#f39c12' };
   }
 
+  function getActiveBook() {
+    return state.books.find((b) => b.id === activeBookId) || state.books[0] || { id: '', name: 'Main Ledger', color: '#3e2e24', icon: 'ML' };
+  }
+
   function formatMoney(amount) {
     const currency = state.workspace?.currency || 'USD';
     try {
@@ -83,6 +121,13 @@
     } catch {
       return `${currency} ${Number(amount || 0).toFixed(2)}`;
     }
+  }
+
+  function formatBytes(bytes) {
+    const n = Number(bytes || 0);
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
   }
 
   function formatRelativeTime(iso) {
@@ -133,6 +178,10 @@
       activeProjectId = state.projects[0]?.id || '';
       if (activeProjectId) localStorage.setItem('cg_project_id', activeProjectId);
     }
+    if (!state.books.some((b) => b.id === activeBookId)) {
+      activeBookId = state.books[0]?.id || '';
+      if (activeBookId) localStorage.setItem('cg_book_id', activeBookId);
+    }
     renderAll();
   }
 
@@ -144,17 +193,17 @@
     const qs = new URLSearchParams({ clientId, userId: activeUserId });
     eventSource = new EventSource(`/api/events?${qs.toString()}`);
 
-    const pill = $('#live-status');
-    const pillText = $('#live-status-text');
+    const dot = $('#live-status-dot');
+    const txt = $('#live-status-text');
 
     eventSource.onopen = () => {
-      pill.classList.add('connected');
-      pillText.textContent = 'Live Sync';
+      dot.classList.add('connected');
+      txt.textContent = 'Live Sync';
     };
 
     eventSource.onerror = () => {
-      pill.classList.remove('connected');
-      pillText.textContent = 'Reconnecting';
+      dot.classList.remove('connected');
+      txt.textContent = 'Reconnecting';
     };
 
     eventSource.addEventListener('sync', (evt) => {
@@ -204,11 +253,11 @@
     } catch {}
   }
 
-  function setActivePad(padName) {
-    activePad = padName;
-    localStorage.setItem('cg_pad', padName);
-    $$('.pad-tab').forEach((btn) => btn.classList.toggle('active', btn.dataset.pad === padName));
-    $$('.pad-panel').forEach((panel) => panel.classList.toggle('active', panel.id === `pad-${padName}`));
+  function setActivePool(poolName) {
+    activePool = poolName;
+    localStorage.setItem('cg_pool', poolName);
+    $$('.pool-icon-btn').forEach((btn) => btn.classList.toggle('active', btn.dataset.pool === poolName));
+    $$('.pool-panel').forEach((panel) => panel.classList.toggle('active', panel.id === `pool-${poolName}`));
   }
 
   function switchProject(projectId) {
@@ -222,19 +271,40 @@
     renderAll();
   }
 
+  function switchBook(bookId) {
+    activeBookId = bookId;
+    localStorage.setItem('cg_book_id', bookId);
+    bookPage = 1;
+    resetAccountForm();
+    renderAccountBook();
+  }
+
   function switchActiveUser(userId) {
     activeUserId = userId;
     localStorage.setItem('cg_user_id', activeUserId);
-    renderHeader();
+    renderProfileAndProjects();
     renderCenterHero();
     renderTodos();
-    renderTeamCards();
     connectEvents();
     sendPresenceHeartbeat();
   }
 
-  function renderHeader() {
+  // PROFILE FAB & PROJECT PILLS
+  function renderProfileAndProjects() {
     $('#workspace-title').textContent = state.workspace?.name || 'Common Ground';
+    const current = getUser(activeUserId);
+    $('#profile-fab-initials').textContent = current.name.slice(0, 2).toUpperCase();
+    $('#profile-fab-btn').style.background = current.color || '#242b2e';
+    $('#profile-fab-btn').title = `${current.name} — Workspace Menu`;
+    $('#quick-actor-label').textContent = `Posting as ${current.name}`;
+
+    const userSelect = $('#active-user-select');
+    userSelect.innerHTML = '';
+    for (const u of state.users) {
+      const opt = el('option', { value: u.id, text: u.role ? `${u.name} (${u.role})` : u.name });
+      if (u.id === activeUserId) opt.selected = true;
+      userSelect.appendChild(opt);
+    }
 
     const pillsWrap = $('#project-pills');
     pillsWrap.innerHTML = '';
@@ -252,17 +322,6 @@
       );
     }
 
-    const userSelect = $('#active-user-select');
-    userSelect.innerHTML = '';
-    for (const u of state.users) {
-      const opt = el('option', { value: u.id, text: u.role ? `${u.name} (${u.role})` : u.name });
-      if (u.id === activeUserId) opt.selected = true;
-      userSelect.appendChild(opt);
-    }
-    const current = getUser(activeUserId);
-    $('#active-user-dot').style.background = current.color;
-    $('#quick-actor-label').textContent = `Posting as ${current.name}`;
-
     renderPresence();
     populateUserDropdowns();
   }
@@ -278,7 +337,7 @@
           'span',
           {
             class: `presence-chip ${isOnline ? 'online' : ''}`,
-            title: `${u.name}${u.role ? ' · ' + u.role : ''} (${isOnline ? 'Online' : 'Offline'})`,
+            title: `${u.name} (${isOnline ? 'Online' : 'Offline'})`,
           },
           [el('span', { class: 'dot', style: `background:${u.color}` }), el('span', { text: u.name })]
         )
@@ -307,35 +366,24 @@
     syncSelect($('#acc-member'), null, $('#acc-member')?.value || activeUserId);
   }
 
-  // CENTER HERO: WELCOME + 3 BENTO KPIs + 7-DAY WEEK STRIP
+  // CENTER HERO: KPIs + WEEK STRIP + COLLABORATORS
   function renderCenterHero() {
     const current = getUser(activeUserId);
     const proj = getActiveProject();
     $('#hero-greeting').textContent = `Welcome back, ${current.name}!`;
-    $('#hero-sub').textContent = `Make sure you're ready · Active Project: ${proj.name}`;
 
     const projNotes = state.notes.filter((n) => n.projectId === proj.id);
     const projPoints = projNotes.reduce((sum, n) => sum + (n.points?.length || 0), 0);
     const projTodos = state.todos.filter((t) => t.projectId === proj.id);
-    const openCount = projTodos.filter((t) => !t.done).length;
-    const doneCount = projTodos.filter((t) => t.done).length;
-    const projImages = state.images.filter((i) => i.projectId === proj.id);
-    const projAccounts = state.accounts.filter((a) => a.projectId === proj.id);
 
     $('#kpi-sticky-points').textContent = String(projPoints);
-    $('#kpi-todos-open').textContent = String(openCount);
-    $('#kpi-todos-done').textContent = String(doneCount);
+    $('#kpi-todos-open').textContent = String(projTodos.filter((t) => !t.done).length);
+    $('#kpi-todos-done').textContent = String(projTodos.filter((t) => t.done).length);
 
-    // Dark Bento Snapshot tiles
-    $('#tile-notes-count').textContent = String(projNotes.length);
-    $('#tile-images-count').textContent = String(projImages.length);
-    $('#tile-accounts-count').textContent = String(projAccounts.length);
-
-    // 7-day calendar strip centered around selected/today week (Mon..Sun)
     const strip = $('#week-strip');
     strip.innerHTML = '';
     const anchor = new Date();
-    const dayIdx = (anchor.getDay() + 6) % 7; // Monday = 0
+    const dayIdx = (anchor.getDay() + 6) % 7;
     const monday = new Date(anchor);
     monday.setDate(anchor.getDate() - dayIdx);
 
@@ -356,7 +404,6 @@
               selectedDate = iso;
               $('#sch-date').value = iso;
               renderCenterHero();
-              renderSchedule();
             },
           },
           [
@@ -367,9 +414,43 @@
         )
       );
     }
+
+    const teamGrid = $('#team-cards-grid');
+    teamGrid.innerHTML = '';
+    for (const u of state.users) {
+      const count =
+        state.notes.filter((n) => n.createdBy === u.id).length +
+        state.todos.filter((t) => t.createdBy === u.id || t.assigneeId === u.id).length +
+        state.discussions.filter((d) => d.userId === u.id).length +
+        state.accounts.filter((a) => a.memberId === u.id).length;
+
+      teamGrid.appendChild(
+        el(
+          'div',
+          {
+            class: `team-member-card ${u.id === activeUserId ? 'active' : ''}`,
+            onclick: () => switchActiveUser(u.id),
+          },
+          [
+            el('div', { class: 'team-member-left' }, [
+              el('div', { class: 'team-avatar', style: `background:${u.color}`, text: u.name.slice(0, 2).toUpperCase() }),
+              el('div', { class: 'team-member-info' }, [
+                el('strong', { text: u.name }),
+                el('span', { text: `${u.role || 'Member'} · ${count} items` }),
+              ]),
+            ]),
+            el('button', {
+              type: 'button',
+              class: 'orange-circle-btn',
+              text: u.id === activeUserId ? '✓' : '⋮',
+            }),
+          ]
+        )
+      );
+    }
   }
 
-  // LEFT CORNER: STICKY NOTES
+  // LEFT: TWO-COLUMN STICKY NOTES
   function renderStickyNotes() {
     const scopeBtn = $('#notes-scope-btn');
     scopeBtn.textContent = notesProjectOnly ? 'This Project' : 'All Projects';
@@ -384,7 +465,7 @@
     const wall = $('#notes-grid');
     wall.innerHTML = '';
     if (visibleNotes.length === 0) {
-      wall.appendChild(el('div', { class: 'empty-state', text: 'No sticky notes here yet. Click "+ Sticky" to jot points.' }));
+      wall.appendChild(el('div', { class: 'empty-state', style: 'grid-column:1/-1;', text: 'No sticky notes yet. Click "+ Sticky"!' }));
       return;
     }
 
@@ -396,7 +477,6 @@
         const starBtn = el('button', {
           type: 'button',
           class: `point-star ${pt.highlighted ? 'highlighted' : ''}`,
-          title: 'Highlight point',
           text: pt.highlighted ? '★' : '☆',
           onclick: async () => {
             const nextPoints = note.points.map((p) => (p.id === pt.id ? { ...p, highlighted: !p.highlighted } : p));
@@ -406,8 +486,7 @@
         const removePtBtn = el('button', {
           type: 'button',
           class: 'btn btn-danger btn-sm',
-          style: 'margin-left:auto;padding:0 4px;',
-          title: 'Remove point',
+          style: 'margin-left:auto;padding:0 3px;',
           text: '×',
           onclick: async () => {
             const nextPoints = note.points.filter((p) => p.id !== pt.id);
@@ -423,7 +502,7 @@
         );
       }
 
-      const addPtInput = el('input', { type: 'text', placeholder: '+ Jot point...', maxlength: 1000 });
+      const addPtInput = el('input', { type: 'text', placeholder: '+ point', maxlength: 1000 });
       const addPtForm = el(
         'form',
         {
@@ -444,41 +523,22 @@
         el('article', { class: `sticky-note ${tintClass}` }, [
           el('div', { class: 'sticky-top' }, [
             el('div', { class: 'sticky-title-row' }, [
-              note.pinned ? el('span', { class: 'sticky-pin', title: 'Pinned' }) : null,
-              el('h3', { text: note.title }),
+              note.pinned ? el('span', { class: 'sticky-pin' }) : null,
+              el('h3', { text: note.title, title: note.title }),
             ]),
-            el('div', { class: 'btn-row' }, [
-              el('button', {
-                type: 'button',
-                class: 'btn btn-ghost btn-sm',
-                style: 'padding:1px 5px;font-size:0.7rem;',
-                text: note.pinned ? 'Unpin' : 'Pin',
-                onclick: async () => {
-                  try {
-                    await api(`/api/notes/${note.id}`, {
-                      method: 'PATCH',
-                      body: JSON.stringify({ pinned: !note.pinned }),
-                    });
-                  } catch (err) {
-                    showToast(err.message);
-                  }
-                },
-              }),
-              el('button', {
-                type: 'button',
-                class: 'btn btn-danger btn-sm',
-                style: 'padding:1px 5px;font-size:0.7rem;',
-                text: '×',
-                title: 'Delete sticky note',
-                onclick: async () => {
-                  try {
-                    await api(`/api/notes/${note.id}`, { method: 'DELETE' });
-                  } catch (err) {
-                    showToast(err.message);
-                  }
-                },
-              }),
-            ]),
+            el('button', {
+              type: 'button',
+              class: 'btn btn-danger btn-sm',
+              style: 'padding:0 4px;font-size:0.7rem;',
+              text: '×',
+              onclick: async () => {
+                try {
+                  await api(`/api/notes/${note.id}`, { method: 'DELETE' });
+                } catch (err) {
+                  showToast(err.message);
+                }
+              },
+            }),
           ]),
           pointsList,
           addPtForm,
@@ -502,7 +562,144 @@
     }
   }
 
-  // LEFT CORNER PAD: TO-DOS & IMAGES
+  // LEFT POOL: IMAGES, DOCUMENTS, REELS
+  function openLightbox(img) {
+    $('#lightbox-img').src = img.url;
+    $('#lightbox-img').alt = img.caption || img.originalName;
+    $('#lightbox-title').textContent = img.caption || img.originalName;
+    const uploader = getUser(img.createdBy);
+    $('#lightbox-meta').textContent = `Uploaded by ${uploader.name} · ${formatRelativeTime(img.createdAt)}`;
+    $('#lightbox-download').href = img.url;
+    $('#lightbox-download').setAttribute('download', img.originalName);
+    $('#lightbox-modal').showModal();
+  }
+
+  function renderMediaPool() {
+    // Images
+    const projImages = state.images.filter((img) => img.projectId === activeProjectId);
+    $('#badge-images').textContent = String(projImages.length);
+    const imgGrid = $('#images-grid');
+    imgGrid.innerHTML = '';
+    if (projImages.length === 0) {
+      imgGrid.appendChild(el('div', { class: 'empty-state', style: 'grid-column:1/-1;', text: 'No images yet.' }));
+    } else {
+      for (const img of projImages) {
+        imgGrid.appendChild(
+          el('article', { class: 'polaroid-card' }, [
+            el('div', { class: 'polaroid-thumb', onclick: () => openLightbox(img) }, [
+              el('img', { src: img.url, alt: img.caption || img.originalName, loading: 'lazy' }),
+            ]),
+            el('div', { class: 'polaroid-caption', text: img.caption || img.originalName }),
+            el('div', { class: 'polaroid-actions' }, [
+              el('button', {
+                type: 'button',
+                class: 'disc-action-btn',
+                text: '→ Discuss',
+                onclick: () => {
+                  attachedImageId = img.id;
+                  updateReplyAndAttachBars();
+                  $('#discussion-input').focus();
+                },
+              }),
+              el('button', {
+                type: 'button',
+                class: 'btn btn-danger btn-sm',
+                style: 'padding:0 4px;',
+                text: '×',
+                onclick: async () => {
+                  try {
+                    await api(`/api/images/${img.id}`, { method: 'DELETE' });
+                  } catch (err) {
+                    showToast(err.message);
+                  }
+                },
+              }),
+            ]),
+          ])
+        );
+      }
+    }
+
+    // Documents
+    const projDocs = (state.documents || []).filter((d) => d.projectId === activeProjectId);
+    $('#badge-docs').textContent = String(projDocs.length);
+    const docsList = $('#docs-list');
+    docsList.innerHTML = '';
+    if (projDocs.length === 0) {
+      docsList.appendChild(el('li', { class: 'empty-state', text: 'No documents uploaded yet.' }));
+    } else {
+      for (const doc of projDocs) {
+        docsList.appendChild(
+          el('li', { class: 'doc-row' }, [
+            el('span', { class: 'doc-badge', text: doc.ext || 'DOC' }),
+            el('div', { class: 'doc-meta' }, [
+              el('strong', { text: doc.title }),
+              el('span', { class: 'muted-text', text: `${formatBytes(doc.size)} · ${getUser(doc.createdBy).name}` }),
+            ]),
+            el('a', { href: doc.url, target: '_blank', rel: 'noopener', class: 'btn btn-ghost btn-sm', text: 'Open' }),
+            el('button', {
+              type: 'button',
+              class: 'btn btn-danger btn-sm',
+              style: 'padding:0 5px;',
+              text: '×',
+              onclick: async () => {
+                try {
+                  await api(`/api/documents/${doc.id}`, { method: 'DELETE' });
+                } catch (err) {
+                  showToast(err.message);
+                }
+              },
+            }),
+          ])
+        );
+      }
+    }
+
+    // Reels in Pool
+    const projReels = (state.reels || []).filter((r) => r.projectId === activeProjectId);
+    $('#badge-reels').textContent = String(projReels.length);
+    const poolReelsList = $('#pool-reels-list');
+    poolReelsList.innerHTML = '';
+    if (projReels.length === 0) {
+      poolReelsList.appendChild(el('li', { class: 'empty-state', text: 'No reels yet. Add a link or upload video!' }));
+    } else {
+      for (const reel of projReels) {
+        poolReelsList.appendChild(
+          el('li', { class: 'doc-row' }, [
+            el('span', { class: 'doc-badge', text: reel.sourceType === 'upload' ? 'MP4' : 'REEL' }),
+            el('div', { class: 'doc-meta' }, [
+              el('strong', { text: reel.title }),
+              el('span', { class: 'muted-text', text: getUser(reel.createdBy).name }),
+            ]),
+            el('button', {
+              type: 'button',
+              class: 'btn btn-accent btn-sm',
+              text: 'Watch',
+              onclick: () => {
+                toggleReelsTheater(true);
+                sendReelSync({ activeReelId: reel.id, playing: true, currentTime: 0 });
+              },
+            }),
+            el('button', {
+              type: 'button',
+              class: 'btn btn-danger btn-sm',
+              style: 'padding:0 5px;',
+              text: '×',
+              onclick: async () => {
+                try {
+                  await api(`/api/reels/${reel.id}`, { method: 'DELETE' });
+                } catch (err) {
+                  showToast(err.message);
+                }
+              },
+            }),
+          ])
+        );
+      }
+    }
+  }
+
+  // TO-DO LIST PAD
   function renderTodos() {
     const projectTodos = state.todos.filter((t) => t.projectId === activeProjectId);
     const doneCount = projectTodos.filter((t) => t.done).length;
@@ -549,7 +746,7 @@
             el('button', {
               type: 'button',
               class: 'btn btn-danger btn-sm',
-              style: 'padding:0 5px;',
+              style: 'padding:0 4px;',
               text: '×',
               onclick: async () => {
                 try {
@@ -565,72 +762,100 @@
     }
   }
 
-  function openLightbox(img) {
-    $('#lightbox-img').src = img.url;
-    $('#lightbox-img').alt = img.caption || img.originalName;
-    $('#lightbox-title').textContent = img.caption || img.originalName;
-    const uploader = getUser(img.createdBy);
-    $('#lightbox-meta').textContent = `Pinned by ${uploader.name} · ${formatRelativeTime(img.createdAt)}`;
-    $('#lightbox-download').href = img.url;
-    $('#lightbox-download').setAttribute('download', img.originalName);
-    $('#lightbox-modal').showModal();
+  // CENTER: INTERACTIVE WHITEBOARD WITH SHAPES & DRAWING
+  function drawShapeItem(ctx, item) {
+    ctx.save();
+    ctx.strokeStyle = item.color || '#22272a';
+    ctx.fillStyle = item.color || '#22272a';
+    ctx.lineWidth = item.width || 3;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const { type, x1, y1, x2, y2, points, text } = item;
+
+    if (type === 'pen' && Array.isArray(points) && points.length > 0) {
+      ctx.beginPath();
+      ctx.moveTo(points[0].x, points[0].y);
+      for (let i = 1; i < points.length; i++) {
+        ctx.lineTo(points[i].x, points[i].y);
+      }
+      ctx.stroke();
+    } else if (type === 'rect') {
+      ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+    } else if (type === 'circle') {
+      const cx = (x1 + x2) / 2;
+      const cy = (y1 + y2) / 2;
+      const rx = Math.abs(x2 - x1) / 2;
+      const ry = Math.abs(y2 - y1) / 2;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, Math.max(2, rx), Math.max(2, ry), 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (type === 'diamond') {
+      const cx = (x1 + x2) / 2;
+      const cy = (y1 + y2) / 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, y1);
+      ctx.lineTo(x2, cy);
+      ctx.lineTo(cx, y2);
+      ctx.lineTo(x1, cy);
+      ctx.closePath();
+      ctx.stroke();
+    } else if (type === 'line') {
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    } else if (type === 'arrow') {
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      const headLen = 12 + (item.width || 3);
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+      ctx.stroke();
+    } else if (type === 'text' && text) {
+      ctx.font = `700 ${14 + (item.width || 3)}px Inter, sans-serif`;
+      ctx.fillText(text, x1, y1);
+    }
+    ctx.restore();
   }
 
-  function renderImages() {
-    const projImages = state.images.filter((img) => img.projectId === activeProjectId);
-    $('#badge-images').textContent = String(projImages.length);
+  function renderWhiteboard(previewItem = null) {
+    const proj = getActiveProject();
+    $('#wb-project-label').textContent = proj.name;
+    const canvas = $('#wb-canvas');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    const grid = $('#images-grid');
-    grid.innerHTML = '';
-    if (projImages.length === 0) {
-      grid.appendChild(el('div', { class: 'empty-state', style: 'grid-column:1/-1;', text: 'No images pinned to this project yet.' }));
-      return;
+    const items = (state.whiteboard && state.whiteboard[proj.id]) || [];
+    for (const item of items) {
+      drawShapeItem(ctx, item);
     }
-
-    for (const img of projImages) {
-      grid.appendChild(
-        el('article', { class: 'polaroid-card' }, [
-          el('div', { class: 'polaroid-thumb', onclick: () => openLightbox(img) }, [
-            el('img', { src: img.url, alt: img.caption || img.originalName, loading: 'lazy' }),
-          ]),
-          el('div', { class: 'polaroid-caption', text: img.caption || img.originalName }),
-          el('div', { class: 'polaroid-actions' }, [
-            el('button', {
-              type: 'button',
-              class: 'disc-action-btn',
-              title: 'Share in Center Discussion',
-              text: '→ Discuss',
-              onclick: () => {
-                attachedImageId = img.id;
-                updateReplyAndAttachBars();
-                $('#discussion-input').focus();
-              },
-            }),
-            el('button', {
-              type: 'button',
-              class: 'btn btn-danger btn-sm',
-              style: 'padding:0 5px;',
-              text: '×',
-              onclick: async () => {
-                try {
-                  await api(`/api/images/${img.id}`, { method: 'DELETE' });
-                } catch (err) {
-                  showToast(err.message);
-                }
-              },
-            }),
-          ]),
-        ])
-      );
+    if (previewItem) {
+      drawShapeItem(ctx, previewItem);
     }
   }
 
-  // CENTER: PER-PROJECT DISCUSSION SPACE
+  function getCanvasCoords(canvas, evt) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: Math.round(((evt.clientX - rect.left) / rect.width) * canvas.width),
+      y: Math.round(((evt.clientY - rect.top) / rect.height) * canvas.height),
+    };
+  }
+
+  // CENTER: PER-PROJECT DISCUSSION
   function renderDiscussion() {
     const proj = getActiveProject();
     $('#active-project-color').style.background = proj.color || '#f39c12';
     $('#active-project-name').textContent = proj.name;
-    $('#active-project-desc').textContent = proj.description || 'Shared discussion space for this project.';
+    $('#active-project-desc').textContent = proj.description || 'Shared discussion for this project.';
 
     const q = ($('#discussion-search').value || '').trim().toLowerCase();
     const messages = state.discussions.filter((d) => {
@@ -659,7 +884,7 @@
       feed.appendChild(
         el('div', {
           class: 'empty-state',
-          text: `No discussion messages in "${proj.name}" yet. Start the conversation below!`,
+          text: `No discussion messages in "${proj.name}" yet.`,
         })
       );
       return;
@@ -672,9 +897,7 @@
       feed.appendChild(
         el(
           'article',
-          {
-            class: `disc-message ${msg.userId === activeUserId ? 'self' : ''} ${msg.pinned ? 'pinned' : ''}`,
-          },
+          { class: `disc-message ${msg.userId === activeUserId ? 'self' : ''} ${msg.pinned ? 'pinned' : ''}` },
           [
             el('div', { class: 'disc-msg-top' }, [
               authorBadge(msg.userId),
@@ -683,7 +906,7 @@
             replyTarget
               ? el('div', {
                   class: 'disc-reply-quote',
-                  text: `↩ ${getUser(replyTarget.userId).name}: ${(replyTarget.text || '[Image]').slice(0, 90)}`,
+                  text: `↩ ${getUser(replyTarget.userId).name}: ${(replyTarget.text || '[Image]').slice(0, 80)}`,
                 })
               : null,
             msg.text ? el('div', { class: 'disc-msg-text', text: msg.text }) : null,
@@ -725,7 +948,6 @@
                 ? el('button', {
                     type: 'button',
                     class: 'disc-action-btn',
-                    title: 'Send this point to Sticky Notes corner',
                     text: '→ Sticky',
                     onclick: async () => {
                       try {
@@ -739,7 +961,7 @@
                             pinned: true,
                           }),
                         });
-                        showToast('Pinned to Sticky Notes corner');
+                        showToast('Added to Sticky Notes');
                       } catch (err) {
                         showToast(err.message);
                       }
@@ -750,7 +972,6 @@
                 ? el('button', {
                     type: 'button',
                     class: 'disc-action-btn',
-                    title: 'Turn message into a To-Do item',
                     text: '→ To-Do',
                     onclick: async () => {
                       try {
@@ -762,7 +983,7 @@
                             priority: 'medium',
                           }),
                         });
-                        showToast('Added to To-Do Pad');
+                        showToast('Added to To-Do List');
                       } catch (err) {
                         showToast(err.message);
                       }
@@ -787,9 +1008,7 @@
       );
     }
 
-    if (wasNearBottom) {
-      feed.scrollTop = feed.scrollHeight;
-    }
+    if (wasNearBottom) feed.scrollTop = feed.scrollHeight;
   }
 
   function updateReplyAndAttachBars() {
@@ -822,262 +1041,6 @@
     }
   }
 
-  // COLLABORATORS / RECENTLY ACTIVE CARDS
-  function renderTeamCards() {
-    const grid = $('#team-cards-grid');
-    grid.innerHTML = '';
-    for (const u of state.users) {
-      const count =
-        state.notes.filter((n) => n.createdBy === u.id).length +
-        state.todos.filter((t) => t.createdBy === u.id || t.assigneeId === u.id).length +
-        state.discussions.filter((d) => d.userId === u.id).length +
-        state.accounts.filter((a) => a.memberId === u.id).length;
-
-      grid.appendChild(
-        el(
-          'div',
-          {
-            class: `team-member-card ${u.id === activeUserId ? 'active' : ''}`,
-            onclick: () => switchActiveUser(u.id),
-          },
-          [
-            el('div', { class: 'team-member-left' }, [
-              el('div', { class: 'team-avatar', style: `background:${u.color}`, text: u.name.slice(0, 2).toUpperCase() }),
-              el('div', { class: 'team-member-info' }, [
-                el('strong', { text: u.name }),
-                el('span', { text: `${u.role || 'Member'} · ${count} items` }),
-              ]),
-            ]),
-            el('button', {
-              type: 'button',
-              class: 'orange-circle-btn',
-              title: u.id === activeUserId ? 'Active user' : `Switch to ${u.name}`,
-              text: u.id === activeUserId ? '✓' : '⋮',
-            }),
-          ]
-        )
-      );
-    }
-  }
-
-  // RIGHT SIDE TOP: SCHEDULE CARD
-  function renderSchedule() {
-    const items = (state.schedule || [])
-      .filter((s) => s.projectId === activeProjectId)
-      .sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.time || '').localeCompare(b.time || ''));
-
-    $('#schedule-subtitle').textContent = `${items.length} Session${items.length === 1 ? '' : 's'}`;
-
-    const list = $('#schedule-list');
-    list.innerHTML = '';
-    if (items.length === 0) {
-      list.appendChild(el('div', { class: 'empty-state', text: 'No sessions scheduled for this project.' }));
-      return;
-    }
-
-    for (const item of items) {
-      const [hhRaw, mm] = String(item.time || '10:00').split(':');
-      const hh = Number(hhRaw);
-      const ampm = hh >= 12 ? 'PM' : 'AM';
-      const displayTime = `${String(hh).padStart(2, '0')}:${mm || '00'}`;
-
-      list.appendChild(
-        el('div', { class: 'schedule-item' }, [
-          el('div', { class: 'schedule-time-badge' }, [
-            el('small', { text: ampm }),
-            el('strong', { text: displayTime }),
-          ]),
-          el('div', { class: 'schedule-body' }, [
-            el('strong', { text: item.title }),
-            el('span', { text: `${item.date}${item.subtitle ? ' · ' + item.subtitle : ''}` }),
-          ]),
-          el('button', {
-            type: 'button',
-            class: 'orange-circle-btn',
-            title: 'Remove session',
-            text: '×',
-            onclick: async () => {
-              try {
-                await api(`/api/schedule/${item.id}`, { method: 'DELETE' });
-              } catch (err) {
-                showToast(err.message);
-              }
-            },
-          }),
-        ])
-      );
-    }
-  }
-
-  // RIGHT SIDE BOTTOM: BOUND ACCOUNT LEDGER BOOK
-  function renderAccountBook() {
-    const scopeBtn = $('#accounts-scope-btn');
-    scopeBtn.textContent = accountsProjectOnly ? 'This Project' : 'All Books';
-    scopeBtn.classList.toggle('active', accountsProjectOnly);
-
-    $('#accounts-export-link').href = accountsProjectOnly
-      ? `/api/accounts/export.csv?projectId=${encodeURIComponent(activeProjectId)}`
-      : '/api/accounts/export.csv';
-
-    const scopedEntries = state.accounts.filter((a) => !accountsProjectOnly || a.projectId === activeProjectId);
-
-    let income = 0;
-    let expense = 0;
-    const perUser = new Map(state.users.map((u) => [u.id, { user: u, income: 0, expense: 0 }]));
-    for (const entry of scopedEntries) {
-      if (!perUser.has(entry.memberId)) {
-        perUser.set(entry.memberId, { user: getUser(entry.memberId), income: 0, expense: 0 });
-      }
-      const bucket = perUser.get(entry.memberId);
-      if (entry.type === 'income') {
-        income += entry.amount;
-        bucket.income += entry.amount;
-      } else {
-        expense += entry.amount;
-        bucket.expense += entry.amount;
-      }
-    }
-
-    $('#acc-total-income').textContent = formatMoney(income);
-    $('#acc-total-expense').textContent = formatMoney(expense);
-    $('#acc-net-balance').textContent = formatMoney(income - expense);
-
-    const memberStrip = $('#member-ledger-list');
-    memberStrip.innerHTML = '';
-    for (const item of perUser.values()) {
-      const net = item.income - item.expense;
-      memberStrip.appendChild(
-        el('span', { class: 'member-ledger-pill', title: `Credit: ${formatMoney(item.income)} · Debit: ${formatMoney(item.expense)}` }, [
-          authorBadge(item.user.id),
-          el('strong', {
-            class: net >= 0 ? 'ink-income' : 'ink-expense',
-            text: `${net >= 0 ? '+' : ''}${formatMoney(net)}`,
-          }),
-        ])
-      );
-    }
-
-    const q = ($('#acc-search').value || '').trim().toLowerCase();
-    const typeFilter = $('#acc-filter-type').value || 'all';
-    const memberFilter = $('#acc-filter-member').value || 'all';
-
-    const filtered = scopedEntries
-      .filter((a) => {
-        if (typeFilter !== 'all' && a.type !== typeFilter) return false;
-        if (memberFilter !== 'all' && a.memberId !== memberFilter) return false;
-        if (!q) return true;
-        return [a.title, a.category, a.notes].join(' ').toLowerCase().includes(q);
-      })
-      .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
-
-    const totalPages = Math.max(1, Math.ceil(filtered.length / BOOK_PAGE_SIZE));
-    if (bookPage > totalPages) bookPage = totalPages;
-    if (bookPage < 1) bookPage = 1;
-
-    $('#book-page-indicator').textContent = `Page ${bookPage} of ${totalPages}`;
-    $('#book-prev-btn').disabled = bookPage <= 1;
-    $('#book-next-btn').disabled = bookPage >= totalPages;
-
-    const pageEntries = filtered.slice((bookPage - 1) * BOOK_PAGE_SIZE, bookPage * BOOK_PAGE_SIZE);
-    const tbody = $('#accounts-tbody');
-    tbody.innerHTML = '';
-
-    if (pageEntries.length === 0) {
-      tbody.appendChild(
-        el('tr', {}, [
-          el('td', { colspan: '5', class: 'empty-state', text: 'Ledger page is blank. Write an entry below!' }),
-        ])
-      );
-      return;
-    }
-
-    for (const entry of pageEntries) {
-      const isIncome = entry.type === 'income';
-      const member = getUser(entry.memberId);
-      tbody.appendChild(
-        el('tr', {}, [
-          el('td', { style: 'width:60px;font-size:0.71rem;', text: entry.date.slice(5) }),
-          el('td', {}, [
-            el('div', { style: 'font-weight:600;', text: entry.title }),
-            el('div', {
-              class: 'muted-text',
-              style: 'font-size:0.69rem;',
-              text: `${entry.category} · ${member.name}${entry.notes ? ' · ' + entry.notes : ''}`,
-            }),
-          ]),
-          el('td', {
-            class: `num-col ${isIncome ? 'ink-income' : ''}`,
-            text: isIncome ? formatMoney(entry.amount) : '—',
-          }),
-          el('td', {
-            class: `num-col ${!isIncome ? 'ink-expense' : ''}`,
-            text: !isIncome ? formatMoney(entry.amount) : '—',
-          }),
-          el('td', { class: 'actions-col' }, [
-            el('button', {
-              type: 'button',
-              class: 'book-link-btn',
-              style: 'padding:1px 5px;font-size:0.67rem;',
-              text: 'Edit',
-              onclick: () => startEditAccount(entry),
-            }),
-            el('button', {
-              type: 'button',
-              class: 'btn btn-danger btn-sm',
-              style: 'padding:1px 5px;font-size:0.71rem;',
-              text: '×',
-              onclick: async () => {
-                try {
-                  await api(`/api/accounts/${entry.id}`, { method: 'DELETE' });
-                } catch (err) {
-                  showToast(err.message);
-                }
-              },
-            }),
-          ]),
-        ])
-      );
-    }
-  }
-
-  function startEditAccount(entry) {
-    $('#account-edit-id').value = entry.id;
-    $('#account-form-heading').textContent = 'Edit Ledger Entry';
-    $('#account-submit-btn').textContent = 'Update';
-    $('#account-cancel-edit-btn').classList.remove('hidden');
-    $('#acc-type').value = entry.type;
-    $('#acc-amount').value = entry.amount;
-    $('#acc-title').value = entry.title;
-    $('#acc-category').value = entry.category;
-    $('#acc-date').value = entry.date;
-    $('#acc-member').value = entry.memberId;
-    $('#acc-notes').value = entry.notes || '';
-    $('#acc-title').focus();
-  }
-
-  function resetAccountForm() {
-    $('#account-edit-id').value = '';
-    $('#account-form-heading').textContent = 'Write Entry in Book';
-    $('#account-submit-btn').textContent = 'Write Entry';
-    $('#account-cancel-edit-btn').classList.add('hidden');
-    $('#account-form').reset();
-    $('#acc-date').value = new Date().toISOString().slice(0, 10);
-    if (activeUserId) $('#acc-member').value = activeUserId;
-  }
-
-  function renderAll() {
-    renderHeader();
-    renderCenterHero();
-    renderStickyNotes();
-    renderTodos();
-    renderImages();
-    renderReelsTheater({ applyPlayback: false });
-    renderDiscussion();
-    renderTeamCards();
-    renderSchedule();
-    renderAccountBook();
-  }
-
   // WATCH REELS TOGETHER
   function spawnFloatingEmoji(emoji) {
     const overlay = $('#reel-reactions-overlay');
@@ -1094,7 +1057,6 @@
   function toggleReelsTheater(forceOpen) {
     reelsOpen = typeof forceOpen === 'boolean' ? forceOpen : !reelsOpen;
     $('#reels-theater').classList.toggle('hidden', !reelsOpen);
-    $('.board-center-discussion').classList.toggle('reels-open', reelsOpen);
     $('#toggle-reels-btn').textContent = reelsOpen ? '🎬 Hide Reels' : '🎬 Watch Together';
     if (reelsOpen) {
       renderReelsTheater({ applyPlayback: true });
@@ -1112,10 +1074,7 @@
     try {
       await api('/api/reels/sync', {
         method: 'POST',
-        body: JSON.stringify({
-          projectId: activeProjectId,
-          ...patch,
-        }),
+        body: JSON.stringify({ projectId: activeProjectId, ...patch }),
       });
     } catch (err) {
       showToast(err.message);
@@ -1124,8 +1083,6 @@
 
   function renderReelsTheater({ applyPlayback = false } = {}) {
     const projReels = (state.reels || []).filter((r) => r.projectId === activeProjectId);
-    $('#badge-reels').textContent = String(projReels.length);
-
     const reelState = (state.reelStates && state.reelStates[activeProjectId]) || {
       activeReelId: projReels[0]?.id || '',
       playing: false,
@@ -1136,7 +1093,7 @@
     const queueList = $('#reel-queue-list');
     queueList.innerHTML = '';
     if (projReels.length === 0) {
-      queueList.appendChild(el('div', { class: 'empty-state', text: 'Queue is empty. Add a link or upload a video!' }));
+      queueList.appendChild(el('div', { class: 'empty-state', text: 'Queue is empty.' }));
     } else {
       for (const reel of projReels) {
         const isActive = activeReel && reel.id === activeReel.id;
@@ -1155,7 +1112,7 @@
               el('button', {
                 type: 'button',
                 class: 'btn btn-danger btn-sm',
-                style: 'padding:1px 6px;',
+                style: 'padding:1px 5px;',
                 text: '×',
                 onclick: async (e) => {
                   e.stopPropagation();
@@ -1196,12 +1153,10 @@
       iframeEl.classList.add('hidden');
       iframeEl.removeAttribute('src');
       videoEl.classList.remove('hidden');
-
       if (loadedReelKey !== nextKey) {
         loadedReelKey = nextKey;
         videoEl.src = activeReel.url;
       }
-
       const actorName = reelState.updatedBy ? getUser(reelState.updatedBy).name : 'Team';
       statusEl.textContent = `${reelState.playing ? '▶ Playing' : '⏸ Paused'} · Synced by ${actorName}`;
 
@@ -1213,14 +1168,10 @@
           if (elapsed < 60) targetTime += elapsed;
         }
         if (Number.isFinite(targetTime) && Math.abs((videoEl.currentTime || 0) - targetTime) > 0.75) {
-          try {
-            videoEl.currentTime = targetTime;
-          } catch {}
+          try { videoEl.currentTime = targetTime; } catch {}
         }
         if (reelState.playing) {
-          videoEl.play().catch(() => {
-            statusEl.textContent = 'Click Play/Unmute on video to join playback';
-          });
+          videoEl.play().catch(() => { statusEl.textContent = 'Click Play on video to join'; });
         } else {
           videoEl.pause();
         }
@@ -1234,10 +1185,478 @@
         loadedReelKey = nextKey;
         iframeEl.src = activeReel.url;
       }
-      statusEl.textContent = `Embedded ${activeReel.sourceType} · Shared by ${getUser(activeReel.createdBy).name}`;
+      statusEl.textContent = `Embedded ${activeReel.sourceType} · ${getUser(activeReel.createdBy).name}`;
     }
   }
 
+  // RIGHT: SCHEDULE
+  function renderSchedule() {
+    const items = (state.schedule || [])
+      .filter((s) => s.projectId === activeProjectId)
+      .sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.time || '').localeCompare(b.time || ''));
+
+    $('#schedule-subtitle').textContent = `${items.length} Session${items.length === 1 ? '' : 's'}`;
+    const list = $('#schedule-list');
+    list.innerHTML = '';
+    if (items.length === 0) {
+      list.appendChild(el('div', { class: 'empty-state', text: 'No sessions scheduled.' }));
+      return;
+    }
+
+    for (const item of items) {
+      const [hhRaw, mm] = String(item.time || '10:00').split(':');
+      const hh = Number(hhRaw);
+      const ampm = hh >= 12 ? 'PM' : 'AM';
+      list.appendChild(
+        el('div', { class: 'schedule-item' }, [
+          el('div', { class: 'schedule-time-badge' }, [
+            el('small', { text: ampm }),
+            el('strong', { text: `${String(hh).padStart(2, '0')}:${mm || '00'}` }),
+          ]),
+          el('div', { class: 'schedule-body' }, [
+            el('strong', { text: item.title }),
+            el('span', { text: `${item.date}${item.subtitle ? ' · ' + item.subtitle : ''}` }),
+          ]),
+          el('button', {
+            type: 'button',
+            class: 'orange-circle-btn',
+            text: '×',
+            onclick: async () => {
+              try {
+                await api(`/api/schedule/${item.id}`, { method: 'DELETE' });
+              } catch (err) {
+                showToast(err.message);
+              }
+            },
+          }),
+        ])
+      );
+    }
+  }
+
+  // RIGHT: MULTI-BOOK ACCOUNT LEDGER WITH CIRCULAR BOOK ICONS
+  function renderAccountBook() {
+    const activeBook = getActiveBook();
+    $('#active-book-name').textContent = activeBook.name;
+    $('#active-book-stamp').textContent = 'ACCOUNT BOOK';
+    $('.ledger-book').style.background = activeBook.color || '#3e2e24';
+    $('#delete-book-btn').classList.toggle('hidden', state.books.length <= 1);
+
+    // Circular Book Icons Rail on the right edge of the book
+    const circlesList = $('#book-circles-list');
+    circlesList.innerHTML = '';
+    for (const b of state.books) {
+      circlesList.appendChild(
+        el('button', {
+          type: 'button',
+          class: `book-circle-btn ${b.id === activeBook.id ? 'active' : ''}`,
+          style: `background:${b.color || '#3e2e24'}`,
+          title: b.name,
+          text: b.icon || b.name.slice(0, 2).toUpperCase(),
+          onclick: () => switchBook(b.id),
+        })
+      );
+    }
+
+    const scopeBtn = $('#accounts-scope-btn');
+    scopeBtn.textContent = accountsProjectOnly ? 'This Project' : 'All Projects';
+    scopeBtn.classList.toggle('active', accountsProjectOnly);
+
+    const csvParams = new URLSearchParams({ bookId: activeBook.id });
+    if (accountsProjectOnly) csvParams.set('projectId', activeProjectId);
+    $('#accounts-export-link').href = `/api/accounts/export.csv?${csvParams.toString()}`;
+
+    const scopedEntries = state.accounts.filter(
+      (a) => a.bookId === activeBook.id && (!accountsProjectOnly || a.projectId === activeProjectId)
+    );
+
+    let income = 0;
+    let expense = 0;
+    const perUser = new Map(state.users.map((u) => [u.id, { user: u, income: 0, expense: 0 }]));
+    for (const entry of scopedEntries) {
+      if (!perUser.has(entry.memberId)) {
+        perUser.set(entry.memberId, { user: getUser(entry.memberId), income: 0, expense: 0 });
+      }
+      const bucket = perUser.get(entry.memberId);
+      if (entry.type === 'income') {
+        income += entry.amount;
+        bucket.income += entry.amount;
+      } else {
+        expense += entry.amount;
+        bucket.expense += entry.amount;
+      }
+    }
+
+    $('#acc-total-income').textContent = formatMoney(income);
+    $('#acc-total-expense').textContent = formatMoney(expense);
+    $('#acc-net-balance').textContent = formatMoney(income - expense);
+
+    const memberStrip = $('#member-ledger-list');
+    memberStrip.innerHTML = '';
+    for (const item of perUser.values()) {
+      const net = item.income - item.expense;
+      memberStrip.appendChild(
+        el('span', { class: 'member-ledger-pill' }, [
+          authorBadge(item.user.id),
+          el('strong', {
+            class: net >= 0 ? 'ink-income' : 'ink-expense',
+            text: `${net >= 0 ? '+' : ''}${formatMoney(net)}`,
+          }),
+        ])
+      );
+    }
+
+    const q = ($('#acc-search').value || '').trim().toLowerCase();
+    const typeFilter = $('#acc-filter-type').value || 'all';
+    const memberFilter = $('#acc-filter-member').value || 'all';
+
+    const filtered = scopedEntries
+      .filter((a) => {
+        if (typeFilter !== 'all' && a.type !== typeFilter) return false;
+        if (memberFilter !== 'all' && a.memberId !== memberFilter) return false;
+        if (!q) return true;
+        return [a.title, a.category, a.notes].join(' ').toLowerCase().includes(q);
+      })
+      .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+    const totalPages = Math.max(1, Math.ceil(filtered.length / BOOK_PAGE_SIZE));
+    if (bookPage > totalPages) bookPage = totalPages;
+    if (bookPage < 1) bookPage = 1;
+
+    $('#book-page-indicator').textContent = `Page ${bookPage} of ${totalPages}`;
+    $('#book-prev-btn').disabled = bookPage <= 1;
+    $('#book-next-btn').disabled = bookPage >= totalPages;
+
+    const pageEntries = filtered.slice((bookPage - 1) * BOOK_PAGE_SIZE, bookPage * BOOK_PAGE_SIZE);
+    const tbody = $('#accounts-tbody');
+    tbody.innerHTML = '';
+
+    if (pageEntries.length === 0) {
+      tbody.appendChild(
+        el('tr', {}, [
+          el('td', { colspan: '5', class: 'empty-state', text: `"${activeBook.name}" is blank. Write an entry below!` }),
+        ])
+      );
+      return;
+    }
+
+    for (const entry of pageEntries) {
+      const isIncome = entry.type === 'income';
+      const member = getUser(entry.memberId);
+      tbody.appendChild(
+        el('tr', {}, [
+          el('td', { style: 'width:52px;font-size:0.69rem;', text: entry.date.slice(5) }),
+          el('td', {}, [
+            el('div', { style: 'font-weight:600;', text: entry.title }),
+            el('div', {
+              class: 'muted-text',
+              style: 'font-size:0.67rem;',
+              text: `${entry.category} · ${member.name}${entry.notes ? ' · ' + entry.notes : ''}`,
+            }),
+          ]),
+          el('td', {
+            class: `num-col ${isIncome ? 'ink-income' : ''}`,
+            text: isIncome ? formatMoney(entry.amount) : '—',
+          }),
+          el('td', {
+            class: `num-col ${!isIncome ? 'ink-expense' : ''}`,
+            text: !isIncome ? formatMoney(entry.amount) : '—',
+          }),
+          el('td', { class: 'actions-col' }, [
+            el('button', {
+              type: 'button',
+              class: 'book-link-btn',
+              style: 'padding:1px 4px;font-size:0.65rem;',
+              text: 'Edit',
+              onclick: () => startEditAccount(entry),
+            }),
+            el('button', {
+              type: 'button',
+              class: 'btn btn-danger btn-sm',
+              style: 'padding:1px 4px;font-size:0.68rem;',
+              text: '×',
+              onclick: async () => {
+                try {
+                  await api(`/api/accounts/${entry.id}`, { method: 'DELETE' });
+                } catch (err) {
+                  showToast(err.message);
+                }
+              },
+            }),
+          ]),
+        ])
+      );
+    }
+  }
+
+  function startEditAccount(entry) {
+    $('#account-edit-id').value = entry.id;
+    $('#account-form-heading').textContent = 'Edit Entry';
+    $('#account-submit-btn').textContent = 'Update';
+    $('#account-cancel-edit-btn').classList.remove('hidden');
+    $('#acc-type').value = entry.type;
+    $('#acc-amount').value = entry.amount;
+    $('#acc-title').value = entry.title;
+    $('#acc-category').value = entry.category;
+    $('#acc-date').value = entry.date;
+    $('#acc-member').value = entry.memberId;
+    $('#acc-notes').value = entry.notes || '';
+    $('#acc-title').focus();
+  }
+
+  function resetAccountForm() {
+    $('#account-edit-id').value = '';
+    $('#account-form-heading').textContent = 'Write Entry in Book';
+    $('#account-submit-btn').textContent = 'Write Entry';
+    $('#account-cancel-edit-btn').classList.add('hidden');
+    $('#account-form').reset();
+    $('#acc-date').value = new Date().toISOString().slice(0, 10);
+    if (activeUserId) $('#acc-member').value = activeUserId;
+  }
+
+  function renderAll() {
+    renderProfileAndProjects();
+    renderStickyNotes();
+    renderMediaPool();
+    renderTodos();
+    renderWhiteboard();
+    renderDiscussion();
+    renderReelsTheater({ applyPlayback: false });
+    renderCenterHero();
+    renderAccountBook();
+    renderSchedule();
+  }
+
+  // =====================================================
+  // USER-REARRANGEABLE WORKSPACE (GRID DRAG + FREE DRAG/RESIZE)
+  // =====================================================
+  function saveLayout() {
+    localStorage.setItem('cg_layout_v3', JSON.stringify(layoutState));
+  }
+
+  function applyLayout() {
+    const grid = $('#workspace-grid');
+    grid.classList.toggle('free-mode', Boolean(layoutState.freeMode));
+    $('#toggle-free-layout-btn').textContent = layoutState.freeMode ? 'Snap Grid Mode' : 'Free Drag Mode';
+
+    const widgetsById = new Map();
+    $$('.board-widget').forEach((w) => widgetsById.set(w.dataset.widgetId, w));
+
+    // Place widgets into columns in saved order
+    for (const colName of ['left', 'center', 'right']) {
+      const colEl = $(`#col-${colName}`);
+      const ids = layoutState.columns[colName] || [];
+      for (const id of ids) {
+        const w = widgetsById.get(id);
+        if (w) colEl.appendChild(w);
+      }
+    }
+    // Any remaining widgets not in saved map stay visible
+    for (const [id, w] of widgetsById.entries()) {
+      const placed = Object.values(layoutState.columns).some((arr) => arr.includes(id));
+      if (!placed) $('#col-center').appendChild(w);
+    }
+
+    // Apply size presets or free-mode coords
+    for (const [id, w] of widgetsById.entries()) {
+      w.classList.remove('widget-compact', 'widget-expanded', 'free-item');
+      w.style.left = '';
+      w.style.top = '';
+      w.style.width = '';
+      w.style.height = '';
+
+      if (layoutState.freeMode) {
+        w.classList.add('free-item');
+        const rect = layoutState.freeRects[id];
+        if (rect) {
+          w.style.left = `${rect.left}px`;
+          w.style.top = `${rect.top}px`;
+          w.style.width = `${rect.width}px`;
+          if (rect.height) w.style.height = `${rect.height}px`;
+        }
+      } else {
+        const sz = layoutState.sizes?.[id];
+        if (sz === 'compact') w.classList.add('widget-compact');
+        else if (sz === 'expanded') w.classList.add('widget-expanded');
+      }
+    }
+  }
+
+  function captureCurrentRectsBeforeFreeMode() {
+    const gridRect = $('#workspace-grid').getBoundingClientRect();
+    $$('.board-widget').forEach((w) => {
+      const id = w.dataset.widgetId;
+      if (!layoutState.freeRects[id]) {
+        const r = w.getBoundingClientRect();
+        layoutState.freeRects[id] = {
+          left: Math.max(8, Math.round(r.left - gridRect.left)),
+          top: Math.max(8, Math.round(r.top - gridRect.top)),
+          width: Math.max(280, Math.round(r.width)),
+          height: Math.max(200, Math.round(r.height)),
+        };
+      }
+    });
+  }
+
+  function setupWorkspaceRearrange() {
+    let draggedWidgetId = null;
+
+    $$('.board-widget').forEach((widget) => {
+      const grip = widget.querySelector('.drag-grip');
+      const resizeBtn = widget.querySelector('.resize-step-btn');
+
+      if (resizeBtn) {
+        resizeBtn.addEventListener('click', () => {
+          const id = widget.dataset.widgetId;
+          const order = ['normal', 'expanded', 'compact'];
+          const cur = layoutState.sizes?.[id] || 'normal';
+          const next = order[(order.indexOf(cur) + 1) % order.length];
+          layoutState.sizes = layoutState.sizes || {};
+          layoutState.sizes[id] = next;
+          saveLayout();
+          applyLayout();
+        });
+      }
+
+      if (!grip) return;
+
+      // Grid HTML5 Drag when not in freeMode
+      grip.addEventListener('mousedown', () => {
+        if (!layoutState.freeMode) {
+          widget.setAttribute('draggable', 'true');
+        }
+      });
+
+      widget.addEventListener('dragstart', (e) => {
+        if (layoutState.freeMode) {
+          e.preventDefault();
+          return;
+        }
+        draggedWidgetId = widget.dataset.widgetId;
+        widget.classList.add('dragging');
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', draggedWidgetId);
+      });
+
+      widget.addEventListener('dragend', () => {
+        widget.setAttribute('draggable', 'false');
+        widget.classList.remove('dragging');
+        $$('.drag-over-target').forEach((n) => n.classList.remove('drag-over-target'));
+        $$('.col-drop-active').forEach((n) => n.classList.remove('col-drop-active'));
+        draggedWidgetId = null;
+      });
+
+      widget.addEventListener('dragover', (e) => {
+        if (layoutState.freeMode || !draggedWidgetId || draggedWidgetId === widget.dataset.widgetId) return;
+        e.preventDefault();
+        widget.classList.add('drag-over-target');
+      });
+
+      widget.addEventListener('dragleave', () => {
+        widget.classList.remove('drag-over-target');
+      });
+
+      widget.addEventListener('drop', (e) => {
+        if (layoutState.freeMode || !draggedWidgetId) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const targetId = widget.dataset.widgetId;
+        if (targetId === draggedWidgetId) return;
+
+        // Remove draggedWidgetId from its old column
+        for (const col of ['left', 'center', 'right']) {
+          layoutState.columns[col] = (layoutState.columns[col] || []).filter((id) => id !== draggedWidgetId);
+        }
+        // Insert before targetId in target's column
+        const targetCol = widget.closest('.grid-column')?.dataset.col || 'center';
+        const arr = layoutState.columns[targetCol] || [];
+        const idx = arr.indexOf(targetId);
+        arr.splice(idx === -1 ? arr.length : idx, 0, draggedWidgetId);
+        layoutState.columns[targetCol] = arr;
+        saveLayout();
+        applyLayout();
+      });
+
+      // Free-Mode Pointer Drag
+      let freeDragging = false;
+      let startX = 0;
+      let startY = 0;
+      let origLeft = 0;
+      let origTop = 0;
+
+      grip.addEventListener('pointerdown', (e) => {
+        if (!layoutState.freeMode) return;
+        e.preventDefault();
+        freeDragging = true;
+        startX = e.clientX;
+        startY = e.clientY;
+        origLeft = parseInt(widget.style.left || '20', 10);
+        origTop = parseInt(widget.style.top || '20', 10);
+        widget.style.zIndex = '40';
+        grip.setPointerCapture(e.pointerId);
+      });
+
+      grip.addEventListener('pointermove', (e) => {
+        if (!freeDragging) return;
+        const nextLeft = Math.max(6, origLeft + (e.clientX - startX));
+        const nextTop = Math.max(6, origTop + (e.clientY - startY));
+        widget.style.left = `${nextLeft}px`;
+        widget.style.top = `${nextTop}px`;
+      });
+
+      grip.addEventListener('pointerup', (e) => {
+        if (!freeDragging) return;
+        freeDragging = false;
+        widget.style.zIndex = '10';
+        const id = widget.dataset.widgetId;
+        layoutState.freeRects[id] = {
+          left: parseInt(widget.style.left || '20', 10),
+          top: parseInt(widget.style.top || '20', 10),
+          width: widget.offsetWidth,
+          height: widget.offsetHeight,
+        };
+        saveLayout();
+        try { grip.releasePointerCapture(e.pointerId); } catch {}
+      });
+
+      // Persist free resize changes via mouseup on widget
+      widget.addEventListener('mouseup', () => {
+        if (!layoutState.freeMode) return;
+        const id = widget.dataset.widgetId;
+        layoutState.freeRects[id] = {
+          left: parseInt(widget.style.left || '20', 10),
+          top: parseInt(widget.style.top || '20', 10),
+          width: widget.offsetWidth,
+          height: widget.offsetHeight,
+        };
+        saveLayout();
+      });
+    });
+
+    // Drop into empty column space
+    $$('.grid-column').forEach((colEl) => {
+      colEl.addEventListener('dragover', (e) => {
+        if (layoutState.freeMode || !draggedWidgetId) return;
+        e.preventDefault();
+        colEl.classList.add('col-drop-active');
+      });
+      colEl.addEventListener('dragleave', () => colEl.classList.remove('col-drop-active'));
+      colEl.addEventListener('drop', (e) => {
+        if (layoutState.freeMode || !draggedWidgetId) return;
+        e.preventDefault();
+        colEl.classList.remove('col-drop-active');
+        const colName = colEl.dataset.col;
+        for (const c of ['left', 'center', 'right']) {
+          layoutState.columns[c] = (layoutState.columns[c] || []).filter((id) => id !== draggedWidgetId);
+        }
+        layoutState.columns[colName].push(draggedWidgetId);
+        saveLayout();
+        applyLayout();
+      });
+    });
+  }
+
+  // FILE UPLOAD HELPERS
   function readFileAsDataUrl(file) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -1276,27 +1695,91 @@
     $('#discussion-image-input').value = '';
   }
 
+  async function uploadDocumentFiles(files) {
+    const titleInput = $('#doc-title-input').value.trim();
+    for (const file of files) {
+      try {
+        const res = await fetch('/api/documents/upload', {
+          method: 'POST',
+          headers: {
+            'Content-Type': file.type || 'application/octet-stream',
+            'X-File-Name': encodeURIComponent(file.name),
+            'X-Title': encodeURIComponent(titleInput || file.name),
+            'X-Project-Id': activeProjectId,
+            ...(activeUserId ? { 'X-User-Id': activeUserId } : {}),
+          },
+          body: file,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Document upload failed');
+        showToast(`Uploaded ${file.name}`);
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+    $('#doc-title-input').value = '';
+    $('#doc-file-input').value = '';
+  }
+
+  async function uploadReelFile(file) {
+    if (!file) return;
+    const title = $('#reel-title-input').value.trim() || file.name;
+    try {
+      showToast(`Uploading ${file.name}...`);
+      const res = await fetch('/api/reels/upload', {
+        method: 'POST',
+        headers: {
+          'Content-Type': file.type || 'video/mp4',
+          'X-File-Name': encodeURIComponent(file.name),
+          'X-Title': encodeURIComponent(title),
+          'X-Project-Id': activeProjectId,
+          ...(activeUserId ? { 'X-User-Id': activeUserId } : {}),
+        },
+        body: file,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Video upload failed');
+      $('#reel-title-input').value = '';
+      $('#reel-file-input').value = '';
+      showToast('Video reel uploaded!');
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
   function bindEvents() {
-    $$('.pad-tab').forEach((btn) => {
-      btn.addEventListener('click', () => setActivePad(btn.dataset.pad));
+    // Floating Profile FAB & Popover
+    const fab = $('#profile-fab-btn');
+    const popover = $('#profile-popover');
+    fab.addEventListener('click', (e) => {
+      e.stopPropagation();
+      popover.classList.toggle('hidden');
+    });
+    document.addEventListener('click', (e) => {
+      if (!popover.contains(e.target) && e.target !== fab) {
+        popover.classList.add('hidden');
+      }
     });
 
-    // Dark Bento Asset tile shortcuts
-    $('#tile-stickies-btn').addEventListener('click', () => {
-      $('#note-form').classList.remove('hidden');
-      $('#note-title').focus();
-    });
-    $('#tile-images-btn').addEventListener('click', () => setActivePad('images'));
-    $('#tile-accounts-btn').addEventListener('click', () => $('#acc-title').focus());
-    $('#tile-quick-upload-btn').addEventListener('click', () => {
-      setActivePad('images');
-      $('#image-file-input').click();
-    });
-
-    // User switch
     $('#active-user-select').addEventListener('change', (e) => switchActiveUser(e.target.value));
 
-    // Theme toggle
+    // Layout Controls
+    $('#toggle-free-layout-btn').addEventListener('click', () => {
+      if (!layoutState.freeMode) captureCurrentRectsBeforeFreeMode();
+      layoutState.freeMode = !layoutState.freeMode;
+      saveLayout();
+      applyLayout();
+      showToast(layoutState.freeMode ? 'Free Drag & Resize enabled!' : 'Snap Grid Mode enabled');
+    });
+
+    $('#reset-layout-btn').addEventListener('click', () => {
+      layoutState = structuredClone(DEFAULT_LAYOUT);
+      saveLayout();
+      applyLayout();
+      showToast('Workspace layout reset');
+    });
+
+    // Theme
     const savedTheme = localStorage.getItem('cg_theme') || 'light';
     document.documentElement.setAttribute('data-theme', savedTheme);
     $('#theme-toggle-btn').addEventListener('click', () => {
@@ -1305,8 +1788,16 @@
       localStorage.setItem('cg_theme', next);
     });
 
+    // Pool Icon Tabs
+    $$('.pool-icon-btn').forEach((btn) => {
+      btn.addEventListener('click', () => setActivePool(btn.dataset.pool));
+    });
+
     // Add Member modal
-    $('#add-user-btn').addEventListener('click', () => $('#member-modal').showModal());
+    $('#add-user-btn').addEventListener('click', () => {
+      popover.classList.add('hidden');
+      $('#member-modal').showModal();
+    });
     $('#close-member-modal').addEventListener('click', () => $('#member-modal').close());
     $('#member-form').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -1330,7 +1821,7 @@
       }
     });
 
-    // Project Create / Edit modal
+    // Add / Delete Book modal
     $('#add-project-btn').addEventListener('click', () => {
       $('#project-edit-id').value = '';
       $('#project-modal-title').textContent = 'New Project Discussion';
@@ -1352,7 +1843,6 @@
       $('#project-delete-btn').classList.toggle('hidden', state.projects.length <= 1);
       $('#project-modal').showModal();
     });
-
     $('#close-project-modal').addEventListener('click', () => $('#project-modal').close());
 
     $('#project-form').addEventListener('submit', async (e) => {
@@ -1384,14 +1874,50 @@
       try {
         await api(`/api/projects/${editId}`, { method: 'DELETE' });
         $('#project-modal').close();
-        showToast('Project deleted');
       } catch (err) {
         showToast(err.message);
       }
     });
 
-    // Settings modal
+    // Add / Delete Account Books
+    $('#add-book-btn').addEventListener('click', () => {
+      $('#book-form').reset();
+      $('#book-color-input').value = '#0f766e';
+      $('#book-modal').showModal();
+    });
+    $('#close-book-modal').addEventListener('click', () => $('#book-modal').close());
+    $('#book-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        const { book } = await api('/api/books', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: $('#book-name-input').value.trim(),
+            icon: $('#book-icon-input').value.trim(),
+            color: $('#book-color-input').value,
+          }),
+        });
+        $('#book-modal').close();
+        switchBook(book.id);
+        showToast(`Opened new book "${book.name}"`);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+    $('#delete-book-btn').addEventListener('click', async () => {
+      const b = getActiveBook();
+      if (state.books.length <= 1) return;
+      try {
+        await api(`/api/books/${b.id}`, { method: 'DELETE' });
+        showToast(`Deleted book "${b.name}"`);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    // Settings & Lightbox
     $('#settings-btn').addEventListener('click', () => {
+      popover.classList.add('hidden');
       $('#setting-ws-name').value = state.workspace?.name || 'Common Ground';
       $('#setting-ws-currency').value = state.workspace?.currency || 'USD';
       $('#settings-modal').showModal();
@@ -1408,16 +1934,14 @@
           }),
         });
         $('#settings-modal').close();
-        showToast('Workspace settings saved');
+        showToast('Settings saved');
       } catch (err) {
         showToast(err.message);
       }
     });
-
-    // Lightbox modal
     $('#close-lightbox-modal').addEventListener('click', () => $('#lightbox-modal').close());
 
-    // Sticky Notes composer & scope
+    // Sticky Notes
     $('#toggle-new-sticky-btn').addEventListener('click', () => {
       $('#note-form').classList.toggle('hidden');
       if (!$('#note-form').classList.contains('hidden')) $('#note-title').focus();
@@ -1427,7 +1951,6 @@
       notesProjectOnly = !notesProjectOnly;
       renderStickyNotes();
     });
-
     $('#note-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const title = $('#note-title').value.trim();
@@ -1436,10 +1959,7 @@
         .map((line) => line.replace(/^[-*•]\s*/, '').trim())
         .filter(Boolean)
         .map((text) => ({ text, highlighted: false }));
-      const tags = $('#note-tags')
-        .value.split(',')
-        .map((t) => t.trim())
-        .filter(Boolean);
+      const tags = $('#note-tags').value.split(',').map((t) => t.trim()).filter(Boolean);
       try {
         await api('/api/notes', {
           method: 'POST',
@@ -1455,11 +1975,59 @@
         $('#note-form').reset();
         $('#note-pinned').checked = true;
         $('#note-form').classList.add('hidden');
-        showToast('Sticky note pinned');
       } catch (err) {
         showToast(err.message);
       }
     });
+
+    // Pool: Images
+    const imgDrop = $('#image-dropzone');
+    const imgInput = $('#image-file-input');
+    $('#image-pick-btn').addEventListener('click', () => imgInput.click());
+    imgInput.addEventListener('change', () => {
+      if (imgInput.files?.length) uploadImageFiles(Array.from(imgInput.files));
+    });
+    imgDrop.addEventListener('dragover', (e) => { e.preventDefault(); imgDrop.classList.add('dragover'); });
+    imgDrop.addEventListener('dragleave', () => imgDrop.classList.remove('dragover'));
+    imgDrop.addEventListener('drop', (e) => {
+      e.preventDefault();
+      imgDrop.classList.remove('dragover');
+      if (e.dataTransfer?.files?.length) uploadImageFiles(Array.from(e.dataTransfer.files));
+    });
+
+    // Pool: Documents
+    const docDrop = $('#doc-dropzone');
+    const docInput = $('#doc-file-input');
+    $('#doc-pick-btn').addEventListener('click', () => docInput.click());
+    docInput.addEventListener('change', () => {
+      if (docInput.files?.length) uploadDocumentFiles(Array.from(docInput.files));
+    });
+    docDrop.addEventListener('dragover', (e) => { e.preventDefault(); docDrop.classList.add('dragover'); });
+    docDrop.addEventListener('dragleave', () => docDrop.classList.remove('dragover'));
+    docDrop.addEventListener('drop', (e) => {
+      e.preventDefault();
+      docDrop.classList.remove('dragover');
+      if (e.dataTransfer?.files?.length) uploadDocumentFiles(Array.from(e.dataTransfer.files));
+    });
+
+    // Pool: Reels shortcuts
+    $('#pool-reel-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const url = $('#pool-reel-url').value.trim();
+      if (!url) return;
+      try {
+        await api('/api/reels', {
+          method: 'POST',
+          body: JSON.stringify({ projectId: activeProjectId, url }),
+        });
+        $('#pool-reel-url').value = '';
+        showToast('Reel added to pool');
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+    $('#pool-upload-reel-btn').addEventListener('click', () => $('#reel-file-input').click());
+    $('#pool-open-theater-btn').addEventListener('click', () => toggleReelsTheater(true));
 
     // To-Do Pad
     $('#todo-form').addEventListener('submit', async (e) => {
@@ -1487,43 +2055,126 @@
       });
     });
 
-    // Images Pad
-    const dropzone = $('#image-dropzone');
-    const fileInput = $('#image-file-input');
-    $('#image-pick-btn').addEventListener('click', (e) => {
-      e.stopPropagation();
-      fileInput.click();
-    });
-    fileInput.addEventListener('change', () => {
-      if (fileInput.files?.length) uploadImageFiles(Array.from(fileInput.files));
-    });
-    dropzone.addEventListener('dragover', (e) => {
-      e.preventDefault();
-      dropzone.classList.add('dragover');
-    });
-    dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
-    dropzone.addEventListener('drop', (e) => {
-      e.preventDefault();
-      dropzone.classList.remove('dragover');
-      if (e.dataTransfer?.files?.length) uploadImageFiles(Array.from(e.dataTransfer.files));
+    // Interactive Whiteboard Canvas & Shapes
+    $$('.wb-tool').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        wbTool = btn.dataset.tool;
+        $$('.wb-tool').forEach((b) => b.classList.toggle('active', b === btn));
+      });
     });
 
-    // Center Project Discussion
+    const wbCanvas = $('#wb-canvas');
+    wbCanvas.addEventListener('pointerdown', async (e) => {
+      const pt = getCanvasCoords(wbCanvas, e);
+      const color = $('#wb-color').value;
+      const width = Number($('#wb-width').value) || 3;
+
+      if (wbTool === 'text') {
+        const label = prompt('Enter text for whiteboard:');
+        if (!label || !label.trim()) return;
+        try {
+          await api('/api/whiteboard', {
+            method: 'POST',
+            body: JSON.stringify({
+              projectId: activeProjectId,
+              type: 'text',
+              color,
+              width,
+              x1: pt.x,
+              y1: pt.y,
+              text: label.trim(),
+            }),
+          });
+        } catch (err) {
+          showToast(err.message);
+        }
+        return;
+      }
+
+      wbDrawing = true;
+      wbStart = pt;
+      wbCurrent = pt;
+      wbPenPoints = [pt];
+      wbCanvas.setPointerCapture(e.pointerId);
+    });
+
+    wbCanvas.addEventListener('pointermove', (e) => {
+      if (!wbDrawing) return;
+      wbCurrent = getCanvasCoords(wbCanvas, e);
+      const color = $('#wb-color').value;
+      const width = Number($('#wb-width').value) || 3;
+      if (wbTool === 'pen') {
+        wbPenPoints.push(wbCurrent);
+        renderWhiteboard({ type: 'pen', color, width, points: wbPenPoints });
+      } else {
+        renderWhiteboard({
+          type: wbTool,
+          color,
+          width,
+          x1: wbStart.x,
+          y1: wbStart.y,
+          x2: wbCurrent.x,
+          y2: wbCurrent.y,
+        });
+      }
+    });
+
+    wbCanvas.addEventListener('pointerup', async (e) => {
+      if (!wbDrawing) return;
+      wbDrawing = false;
+      try { wbCanvas.releasePointerCapture(e.pointerId); } catch {}
+      const color = $('#wb-color').value;
+      const width = Number($('#wb-width').value) || 3;
+      const payload = wbTool === 'pen'
+        ? { projectId: activeProjectId, type: 'pen', color, width, points: wbPenPoints }
+        : {
+            projectId: activeProjectId,
+            type: wbTool,
+            color,
+            width,
+            x1: wbStart.x,
+            y1: wbStart.y,
+            x2: wbCurrent.x,
+            y2: wbCurrent.y,
+          };
+      try {
+        await api('/api/whiteboard', { method: 'POST', body: JSON.stringify(payload) });
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $('#wb-undo-btn').addEventListener('click', async () => {
+      try {
+        await api('/api/whiteboard/undo', {
+          method: 'POST',
+          body: JSON.stringify({ projectId: activeProjectId }),
+        });
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $('#wb-clear-btn').addEventListener('click', async () => {
+      try {
+        await api('/api/whiteboard/clear', {
+          method: 'POST',
+          body: JSON.stringify({ projectId: activeProjectId }),
+        });
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    // Discussion & Watch Reels
     $('#discussion-search').addEventListener('input', renderDiscussion);
-    $('#cancel-reply-btn').addEventListener('click', () => {
-      replyToId = '';
-      updateReplyAndAttachBars();
-    });
-    $('#cancel-attach-btn').addEventListener('click', () => {
-      attachedImageId = '';
-      updateReplyAndAttachBars();
-    });
+    $('#cancel-reply-btn').addEventListener('click', () => { replyToId = ''; updateReplyAndAttachBars(); });
+    $('#cancel-attach-btn').addEventListener('click', () => { attachedImageId = ''; updateReplyAndAttachBars(); });
     $('#discussion-attach-btn').addEventListener('click', () => $('#discussion-image-input').click());
     $('#discussion-image-input').addEventListener('change', () => {
       const files = $('#discussion-image-input').files;
       if (files?.length) uploadImageFiles([files[0]], { attachToDiscussion: true });
     });
-
     $('#discussion-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const text = $('#discussion-input').value.trim();
@@ -1531,12 +2182,7 @@
       try {
         await api('/api/discussions', {
           method: 'POST',
-          body: JSON.stringify({
-            projectId: activeProjectId,
-            text,
-            imageId: attachedImageId,
-            replyToId,
-          }),
+          body: JSON.stringify({ projectId: activeProjectId, text, imageId: attachedImageId, replyToId }),
         });
         $('#discussion-input').value = '';
         replyToId = '';
@@ -1547,7 +2193,52 @@
       }
     });
 
-    // Schedule Card
+    $('#toggle-reels-btn').addEventListener('click', () => toggleReelsTheater());
+    $('#close-reels-btn').addEventListener('click', () => toggleReelsTheater(false));
+    $('#reel-link-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const url = $('#reel-url-input').value.trim();
+      const title = $('#reel-title-input').value.trim();
+      if (!url) return;
+      try {
+        await api('/api/reels', {
+          method: 'POST',
+          body: JSON.stringify({ projectId: activeProjectId, url, title }),
+        });
+        $('#reel-url-input').value = '';
+        $('#reel-title-input').value = '';
+        showToast('Reel added');
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+    $('#reel-upload-btn').addEventListener('click', () => $('#reel-file-input').click());
+    $('#reel-file-input').addEventListener('change', () => uploadReelFile($('#reel-file-input').files?.[0]));
+
+    const reelVideo = $('#reel-video-player');
+    reelVideo.addEventListener('play', () => {
+      if (!applyingRemoteReelSync) sendReelSync({ playing: true, currentTime: reelVideo.currentTime || 0 });
+    });
+    reelVideo.addEventListener('pause', () => {
+      if (!applyingRemoteReelSync) sendReelSync({ playing: false, currentTime: reelVideo.currentTime || 0 });
+    });
+    reelVideo.addEventListener('seeked', () => {
+      if (!applyingRemoteReelSync) sendReelSync({ playing: !reelVideo.paused, currentTime: reelVideo.currentTime || 0 });
+    });
+    $('#reel-play-all-btn').addEventListener('click', () => sendReelSync({ playing: true, currentTime: reelVideo.currentTime || 0 }));
+    $('#reel-pause-all-btn').addEventListener('click', () => sendReelSync({ playing: false, currentTime: reelVideo.currentTime || 0 }));
+    $$('.react-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await api('/api/reels/react', {
+            method: 'POST',
+            body: JSON.stringify({ projectId: activeProjectId, emoji: btn.dataset.emoji }),
+          });
+        } catch {}
+      });
+    });
+
+    // Schedule
     $('#sch-date').value = selectedDate;
     $('#toggle-schedule-form-btn').addEventListener('click', () => {
       $('#schedule-form').classList.toggle('hidden');
@@ -1570,96 +2261,12 @@
         $('#sch-title').value = '';
         $('#sch-subtitle').value = '';
         $('#schedule-form').classList.add('hidden');
-        showToast('Session added to schedule');
       } catch (err) {
         showToast(err.message);
       }
     });
 
-    // Watch Reels Together
-    $('#hero-reels-btn').addEventListener('click', () => toggleReelsTheater(true));
-    $('#toggle-reels-btn').addEventListener('click', () => toggleReelsTheater());
-    $('#close-reels-btn').addEventListener('click', () => toggleReelsTheater(false));
-
-    $('#reel-link-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const url = $('#reel-url-input').value.trim();
-      const title = $('#reel-title-input').value.trim();
-      if (!url) return;
-      try {
-        await api('/api/reels', {
-          method: 'POST',
-          body: JSON.stringify({ projectId: activeProjectId, url, title }),
-        });
-        $('#reel-url-input').value = '';
-        $('#reel-title-input').value = '';
-        showToast('Reel added to queue');
-      } catch (err) {
-        showToast(err.message);
-      }
-    });
-
-    const reelFileInput = $('#reel-file-input');
-    $('#reel-upload-btn').addEventListener('click', () => reelFileInput.click());
-    reelFileInput.addEventListener('change', async () => {
-      const file = reelFileInput.files?.[0];
-      if (!file) return;
-      const title = $('#reel-title-input').value.trim() || file.name;
-      try {
-        showToast(`Uploading ${file.name}...`);
-        const res = await fetch('/api/reels/upload', {
-          method: 'POST',
-          headers: {
-            'Content-Type': file.type || 'video/mp4',
-            'X-File-Name': encodeURIComponent(file.name),
-            'X-Title': encodeURIComponent(title),
-            'X-Project-Id': activeProjectId,
-            ...(activeUserId ? { 'X-User-Id': activeUserId } : {}),
-          },
-          body: file,
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || 'Video upload failed');
-        $('#reel-title-input').value = '';
-        reelFileInput.value = '';
-        showToast('Video reel uploaded!');
-      } catch (err) {
-        showToast(err.message);
-      }
-    });
-
-    const reelVideo = $('#reel-video-player');
-    reelVideo.addEventListener('play', () => {
-      if (applyingRemoteReelSync) return;
-      sendReelSync({ playing: true, currentTime: reelVideo.currentTime || 0 });
-    });
-    reelVideo.addEventListener('pause', () => {
-      if (applyingRemoteReelSync) return;
-      sendReelSync({ playing: false, currentTime: reelVideo.currentTime || 0 });
-    });
-    reelVideo.addEventListener('seeked', () => {
-      if (applyingRemoteReelSync) return;
-      sendReelSync({ playing: !reelVideo.paused, currentTime: reelVideo.currentTime || 0 });
-    });
-
-    $('#reel-play-all-btn').addEventListener('click', () => {
-      sendReelSync({ playing: true, currentTime: reelVideo.currentTime || 0 });
-    });
-    $('#reel-pause-all-btn').addEventListener('click', () => {
-      sendReelSync({ playing: false, currentTime: reelVideo.currentTime || 0 });
-    });
-    $$('.react-btn').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        try {
-          await api('/api/reels/react', {
-            method: 'POST',
-            body: JSON.stringify({ projectId: activeProjectId, emoji: btn.dataset.emoji }),
-          });
-        } catch {}
-      });
-    });
-
-    // Account Ledger Book
+    // Account Book
     $('#acc-date').value = new Date().toISOString().slice(0, 10);
     $('#accounts-scope-btn').addEventListener('click', () => {
       accountsProjectOnly = !accountsProjectOnly;
@@ -1667,10 +2274,7 @@
       renderAccountBook();
     });
     $('#book-prev-btn').addEventListener('click', () => {
-      if (bookPage > 1) {
-        bookPage -= 1;
-        renderAccountBook();
-      }
+      if (bookPage > 1) { bookPage -= 1; renderAccountBook(); }
     });
     $('#book-next-btn').addEventListener('click', () => {
       bookPage += 1;
@@ -1680,8 +2284,10 @@
     $('#account-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const editId = $('#account-edit-id').value;
+      const activeBook = getActiveBook();
       const payload = {
         projectId: activeProjectId,
+        bookId: activeBook.id,
         type: $('#acc-type').value,
         amount: Number($('#acc-amount').value),
         title: $('#acc-title').value.trim(),
@@ -1693,10 +2299,10 @@
       try {
         if (editId) {
           await api(`/api/accounts/${editId}`, { method: 'PATCH', body: JSON.stringify(payload) });
-          showToast('Ledger entry updated');
+          showToast('Book entry updated');
         } else {
           await api('/api/accounts', { method: 'POST', body: JSON.stringify(payload) });
-          showToast('Written to account book');
+          showToast(`Written to "${activeBook.name}"`);
         }
         bookPage = 1;
         resetAccountForm();
@@ -1704,21 +2310,14 @@
         showToast(err.message);
       }
     });
-    $('#acc-search').addEventListener('input', () => {
-      bookPage = 1;
-      renderAccountBook();
-    });
-    $('#acc-filter-type').addEventListener('change', () => {
-      bookPage = 1;
-      renderAccountBook();
-    });
-    $('#acc-filter-member').addEventListener('change', () => {
-      bookPage = 1;
-      renderAccountBook();
-    });
+    $('#acc-search').addEventListener('input', () => { bookPage = 1; renderAccountBook(); });
+    $('#acc-filter-type').addEventListener('change', () => { bookPage = 1; renderAccountBook(); });
+    $('#acc-filter-member').addEventListener('change', () => { bookPage = 1; renderAccountBook(); });
   }
 
-  setActivePad(activePad);
+  setActivePool(activePool);
+  setupWorkspaceRearrange();
+  applyLayout();
   bindEvents();
   loadInitialState().catch((err) => showToast(err.message));
   setInterval(sendPresenceHeartbeat, 20000);

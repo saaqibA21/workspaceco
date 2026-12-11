@@ -21,6 +21,17 @@ const MIME_TYPES = {
   '.webm': 'video/webm',
   '.ogv': 'video/ogg',
   '.mov': 'video/quicktime',
+  '.pdf': 'application/pdf',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+  '.zip': 'application/zip',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 };
 
 function sendJson(res, statusCode, data) {
@@ -408,18 +419,38 @@ function createApp({ dataDir, publicDir }) {
         }
       }
 
+      // Account Books
+      if (req.method === 'POST' && pathname === '/api/books') {
+        const body = await readJsonBody(req);
+        const book = await store.createBook(body, actorId);
+        broadcastSync();
+        sendJson(res, 201, { book });
+        return;
+      }
+
+      const bookMatch = pathname.match(/^\/api\/books\/([^/]+)$/);
+      if (bookMatch && req.method === 'DELETE') {
+        const deleted = await store.deleteBook(bookMatch[1], actorId);
+        broadcastSync();
+        sendJson(res, 200, deleted);
+        return;
+      }
+
       // Accounts / Ledger
       if (req.method === 'GET' && pathname === '/api/accounts/export.csv') {
         const snap = store.getSnapshot();
         const filterProjId = url.searchParams.get('projectId') || '';
+        const filterBookId = url.searchParams.get('bookId') || '';
         const userMap = new Map(snap.users.map((u) => [u.id, u.name]));
         const projMap = new Map(snap.projects.map((p) => [p.id, p.name]));
-        const entries = filterProjId
-          ? snap.accounts.filter((a) => a.projectId === filterProjId)
-          : snap.accounts;
-        const header = ['Date', 'Project', 'Type', 'Description', 'Category', 'Amount', 'Currency', 'Member', 'Notes', 'RecordedBy'];
+        const bookMap = new Map(snap.books.map((b) => [b.id, b.name]));
+        let entries = snap.accounts;
+        if (filterProjId) entries = entries.filter((a) => a.projectId === filterProjId);
+        if (filterBookId) entries = entries.filter((a) => a.bookId === filterBookId);
+        const header = ['Date', 'Book', 'Project', 'Type', 'Description', 'Category', 'Amount', 'Currency', 'Member', 'Notes', 'RecordedBy'];
         const rows = entries.map((a) => [
           a.date,
+          bookMap.get(a.bookId) || 'Main Ledger',
           projMap.get(a.projectId) || 'General',
           a.type,
           a.title,
@@ -479,6 +510,52 @@ function createApp({ dataDir, publicDir }) {
         const deleted = await store.deleteScheduleItem(schMatch[1], actorId);
         broadcastSync();
         sendJson(res, 200, deleted);
+        return;
+      }
+
+      // Documents Pool
+      if (req.method === 'POST' && pathname === '/api/documents/upload') {
+        const buffer = await readBody(req, 25 * 1024 * 1024);
+        const filename = req.headers['x-file-name'] ? decodeURIComponent(String(req.headers['x-file-name'])) : 'document.bin';
+        const title = req.headers['x-title'] ? decodeURIComponent(String(req.headers['x-title'])) : '';
+        const projectId = req.headers['x-project-id'] ? String(req.headers['x-project-id']) : undefined;
+        const mimeType = req.headers['content-type'] || 'application/octet-stream';
+        const doc = await store.createDocument({ filename, mimeType, buffer, title, projectId }, actorId);
+        broadcastSync();
+        sendJson(res, 201, { document: doc });
+        return;
+      }
+
+      const docMatch = pathname.match(/^\/api\/documents\/([^/]+)$/);
+      if (docMatch && req.method === 'DELETE') {
+        const deleted = await store.deleteDocument(docMatch[1], actorId);
+        broadcastSync();
+        sendJson(res, 200, deleted);
+        return;
+      }
+
+      // Interactive Whiteboard Shapes & Drawing
+      if (req.method === 'POST' && pathname === '/api/whiteboard') {
+        const body = await readJsonBody(req);
+        const item = await store.addWhiteboardItem(body.projectId, body, actorId);
+        broadcastSync();
+        sendJson(res, 201, { item });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/whiteboard/undo') {
+        const body = await readJsonBody(req);
+        const result = await store.undoWhiteboardItem(body.projectId, actorId);
+        broadcastSync();
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/whiteboard/clear') {
+        const body = await readJsonBody(req);
+        const result = await store.clearWhiteboard(body.projectId, actorId);
+        broadcastSync();
+        sendJson(res, 200, result);
         return;
       }
 
