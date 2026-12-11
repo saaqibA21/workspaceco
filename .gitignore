@@ -6,3 +6,7 @@ node_modules/
 coverage/
 .DS_Store
 Thumbs.db
+
+# Login accounts, password hashes and sessions
+data/auth.json
+data/auth.json.*.tmp

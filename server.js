@@ -3,7 +3,10 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
-const { WorkspaceStore } = require('./lib/store');
+const { WorkspaceStore, createBlankWorkspaceData } = require('./lib/store');
+const { AuthStore } = require('./lib/auth');
+const office = require('./lib/office');
+const agents = require('./lib/agents');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -79,45 +82,256 @@ function escapeCsvCell(value) {
   return str;
 }
 
-function createApp({ dataDir, publicDir }) {
-  const store = new WorkspaceStore(dataDir);
-  let storeReady;
-  const ensureStoreReady = () => {
-    if (!storeReady) storeReady = store.init();
-    return storeReady;
-  };
-  const sseClients = new Set();
-  const activePresence = new Map(); // clientId -> { clientId, userId, lastSeen }
+function parseCookies(header) {
+  const out = {};
+  for (const part of String(header || '').split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    if (key) out[key] = decodeURIComponent(part.slice(idx + 1).trim());
+  }
+  return out;
+}
 
-  function getOnlineUserIds() {
+const SESSION_COOKIE = 'cg_session';
+
+async function importOfficeFile(store, buffer, filename, projectId, actorId) {
+  const ext = path.extname(String(filename || '')).toLowerCase();
+  const title = path.basename(String(filename || 'Imported'), ext).slice(0, 140) || 'Imported';
+  if (ext === '.docx') {
+    const html = await office.docxToHtml(buffer);
+    return store.createFile({ kind: 'doc', title, html, projectId, source: filename }, actorId);
+  }
+  if (ext === '.pptx') {
+    const slides = await office.pptxToSlides(buffer, store.uploadsDir);
+    return store.createFile({ kind: 'deck', title, slides, projectId, source: filename }, actorId);
+  }
+  throw Object.assign(new Error('Only .docx (Word) and .pptx (PowerPoint) files can be opened for editing. Older .doc/.ppt files: save them as .docx/.pptx first.'), { statusCode: 400 });
+}
+
+function createApp({ dataDir, publicDir }) {
+  const uploadsDir = path.join(dataDir, 'uploads');
+  const auth = new AuthStore(dataDir, { legacyStoreFile: path.join(dataDir, 'store.json') });
+  let authReady;
+  const ensureReady = () => {
+    if (!authReady) authReady = Promise.all([auth.init(), fsp.mkdir(uploadsDir, { recursive: true })]);
+    return authReady;
+  };
+
+  // One WorkspaceStore per workspace, loaded on first use.
+  // "ws_main" is the data that existed before logins (data/store.json).
+  const stores = new Map();
+  function getStore(workspaceId, initialData) {
+    if (!stores.has(workspaceId)) {
+      const ws =
+        workspaceId === 'ws_main'
+          ? new WorkspaceStore(dataDir, { uploadsDir })
+          : new WorkspaceStore(path.join(dataDir, 'workspaces', workspaceId), {
+              uploadsDir,
+              blobPath: `common-ground/workspaces/${workspaceId}/store.json`,
+              initialData,
+            });
+      const loading = ws.init().then(() => ws);
+      loading.catch(() => stores.delete(workspaceId));
+      stores.set(workspaceId, loading);
+    }
+    return stores.get(workspaceId);
+  }
+
+  // Live channels: SSE clients and presence are kept per workspace
+  const channels = new Map(); // workspaceId -> { clients: Set<res>, presence: Map }
+  function channel(workspaceId) {
+    if (!channels.has(workspaceId)) {
+      channels.set(workspaceId, { clients: new Set(), presence: new Map(), clientsById: new Map(), meeting: null });
+    }
+    return channels.get(workspaceId);
+  }
+
+  function getOnlineUserIds(workspaceId) {
     const cutoff = Date.now() - 35000;
     const online = new Set();
-    for (const [cid, info] of activePresence.entries()) {
-      if (info.lastSeen < cutoff) {
-        activePresence.delete(cid);
-      } else if (info.userId) {
-        online.add(info.userId);
-      }
+    const { presence } = channel(workspaceId);
+    for (const [cid, info] of presence.entries()) {
+      if (info.lastSeen < cutoff) presence.delete(cid);
+      else if (info.userId) online.add(info.userId);
     }
     return Array.from(online);
   }
 
-  function broadcast(eventName, payload) {
+  function broadcastTo(workspaceId, eventName, payload) {
     const data = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
-    for (const res of sseClients) {
+    const { clients } = channel(workspaceId);
+    for (const res of clients) {
       try {
         res.write(data);
       } catch {
-        sseClients.delete(res);
+        clients.delete(res);
       }
     }
   }
 
-  function broadcastSync() {
-    broadcast('sync', {
-      ...store.getSnapshot(),
-      onlineUserIds: getOnlineUserIds(),
-    });
+  async function broadcastSyncFor(workspaceId) {
+    const ws = await getStore(workspaceId);
+    broadcastTo(workspaceId, 'sync', { ...ws.getPublicSnapshot(), meeting: publicMeeting(workspaceId), onlineUserIds: getOnlineUserIds(workspaceId) });
+  }
+
+  function sendToClient(workspaceId, clientId, eventName, payload) {
+    const res = channel(workspaceId).clientsById.get(clientId);
+    if (!res) return false;
+    try {
+      res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // Live meeting room (one per workspace), kept in memory; history is saved when it ends.
+  function publicMeeting(workspaceId) {
+    const m = channel(workspaceId).meeting;
+    if (!m) return null;
+    return {
+      id: m.id,
+      title: m.title,
+      organizerId: m.organizerId,
+      projectId: m.projectId,
+      meetLink: m.meetLink,
+      startedAt: m.startedAt,
+      participants: Array.from(m.participants.values()),
+      agentIds: Array.from(m.agentIds),
+    };
+  }
+
+  function broadcastMeeting(workspaceId) {
+    broadcastTo(workspaceId, 'meeting', { meeting: publicMeeting(workspaceId) });
+  }
+
+  function leaveMeeting(workspaceId, clientId) {
+    const m = channel(workspaceId).meeting;
+    if (m && m.participants.delete(clientId)) {
+      broadcastMeeting(workspaceId);
+      return true;
+    }
+    return false;
+  }
+
+  function setSessionCookie(req, res, token, maxAgeSeconds) {
+    const secure = String(req.headers['x-forwarded-proto'] || '').includes('https') ? '; Secure' : '';
+    res.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE}=${token ? encodeURIComponent(token) : ''}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure}`
+    );
+  }
+
+  function mePayload(accountId, session) {
+    return {
+      account: auth.getAccount(accountId),
+      workspaces: auth.listWorkspacesFor(accountId),
+      lastWorkspaceId: session?.lastWorkspaceId || '',
+    };
+  }
+
+  async function joinWorkspace(workspaceId, account) {
+    const ws = await getStore(workspaceId);
+    const user = await ws.addAccountMember({ accountId: account.id, name: account.name, color: account.color });
+    await auth.addMember(workspaceId, account.id, user.id);
+    broadcastSyncFor(workspaceId).catch(() => {});
+    return user;
+  }
+
+  async function startSession(req, res, account) {
+    const token = await auth.createSession(account.id);
+    setSessionCookie(req, res, token, 30 * 24 * 60 * 60);
+    return token;
+  }
+
+  async function handleAuthRoutes(req, res, pathname, session, token) {
+    // Who am I?
+    if (req.method === 'GET' && pathname === '/api/auth/me') {
+      sendJson(res, 200, session ? mePayload(session.accountId, session) : { account: null, workspaces: [] });
+      return true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/register') {
+      const body = await readJsonBody(req, 64 * 1024);
+      const account = await auth.register(body);
+      // The very first person to sign up becomes owner of the existing (pre-login) workspace
+      const legacy = auth.unclaimedLegacyWorkspace();
+      if (legacy) {
+        await auth.claimWorkspace(legacy.id, account.id);
+        await joinWorkspace(legacy.id, account);
+      }
+      if (body.inviteCode) {
+        const invited = auth.findWorkspaceByInvite(body.inviteCode);
+        if (invited) await joinWorkspace(invited.id, account);
+      }
+      await startSession(req, res, account);
+      sendJson(res, 201, mePayload(account.id, null));
+      return true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/login') {
+      const body = await readJsonBody(req, 64 * 1024);
+      const account = await auth.login(body);
+      await startSession(req, res, account);
+      sendJson(res, 200, mePayload(account.id, null));
+      return true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/logout') {
+      if (token) await auth.deleteSession(token);
+      setSessionCookie(req, res, '', 0);
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    if (!pathname.startsWith('/api/workspaces')) return false;
+    if (!session) throw Object.assign(new Error('Please log in'), { statusCode: 401 });
+    const account = auth.getAccount(session.accountId);
+
+    // Create a workspace: the creator is its owner and first member
+    if (req.method === 'POST' && pathname === '/api/workspaces') {
+      const body = await readJsonBody(req, 64 * 1024);
+      const created = await auth.createWorkspace(account.id, body.name);
+      const ws = await getStore(created.id, () =>
+        createBlankWorkspaceData({ name: created.name, owner: { name: account.name, color: account.color, accountId: account.id } })
+      );
+      const ownerUser = ws.getSnapshot().users.find((u) => u.accountId === account.id);
+      await auth.addMember(created.id, account.id, ownerUser.id);
+      await auth.rememberWorkspace(token, created.id);
+      sendJson(res, 201, { workspaceId: created.id, ...mePayload(account.id, session) });
+      return true;
+    }
+
+    // Join with an invite code
+    if (req.method === 'POST' && pathname === '/api/workspaces/join') {
+      const body = await readJsonBody(req, 64 * 1024);
+      const target = auth.findWorkspaceByInvite(body.code);
+      if (!target) throw Object.assign(new Error('That invite code is not valid'), { statusCode: 404 });
+      await joinWorkspace(target.id, account);
+      await auth.rememberWorkspace(token, target.id);
+      sendJson(res, 200, { workspaceId: target.id, ...mePayload(account.id, session) });
+      return true;
+    }
+
+    const ownerRoute = pathname.match(/^\/api\/workspaces\/([^/]+)\/(invite|members\/([^/]+))$/);
+    if (ownerRoute) {
+      const target = auth.getWorkspace(ownerRoute[1]);
+      if (!target || target.ownerAccountId !== account.id) {
+        throw Object.assign(new Error('Only the workspace owner can do that'), { statusCode: 403 });
+      }
+      if (req.method === 'POST' && ownerRoute[2] === 'invite') {
+        const inviteCode = await auth.regenerateInvite(target.id);
+        sendJson(res, 200, { inviteCode });
+        return true;
+      }
+      if (req.method === 'DELETE' && ownerRoute[3]) {
+        await auth.removeMember(target.id, ownerRoute[3]);
+        sendJson(res, 200, mePayload(account.id, session));
+        return true;
+      }
+    }
+    return false;
   }
 
   async function serveStaticFile(req, res, baseDir, relPath) {
@@ -171,10 +385,9 @@ function createApp({ dataDir, publicDir }) {
 
   const server = http.createServer(async (req, res) => {
     try {
-      await ensureStoreReady();
+      await ensureReady();
       const url = new URL(req.url, 'http://localhost');
       const pathname = decodeURIComponent(url.pathname);
-      const actorId = req.headers['x-user-id'] ? String(req.headers['x-user-id']) : undefined;
 
       // Health check
       if (req.method === 'GET' && pathname === '/api/health') {
@@ -182,10 +395,54 @@ function createApp({ dataDir, publicDir }) {
         return;
       }
 
+      // Uploaded media (images, documents & video reels): stored under unguessable names
+      if (req.method === 'GET' && pathname.startsWith('/uploads/')) {
+        await serveStaticFile(req, res, uploadsDir, pathname.slice('/uploads/'.length));
+        return;
+      }
+
+      // Static frontend
+      if (req.method === 'GET' && !pathname.startsWith('/api/')) {
+        const rel = pathname === '/' ? 'index.html' : pathname.slice(1);
+        await serveStaticFile(req, res, publicDir, rel);
+        return;
+      }
+
+      const token = parseCookies(req.headers.cookie)[SESSION_COOKIE] || '';
+      const session = auth.getSession(token);
+      if (await handleAuthRoutes(req, res, pathname, session, token)) return;
+
+      // Everything below needs a logged-in member of the chosen workspace
+      if (!session) {
+        sendJson(res, 401, { error: 'Please log in' });
+        return;
+      }
+      const workspaceId =
+        String(req.headers['x-workspace-id'] || url.searchParams.get('workspaceId') || session.lastWorkspaceId || '');
+      const membership = auth.getMembership(session.accountId, workspaceId);
+      if (!membership) {
+        sendJson(res, 403, { error: 'You are not a member of that workspace' });
+        return;
+      }
+      if (session.lastWorkspaceId !== workspaceId) auth.rememberWorkspace(token, workspaceId).catch(() => {});
+      const store = await getStore(workspaceId);
+      const actorId = membership.member.userId;
+      const isOwner = membership.workspace.ownerAccountId === session.accountId;
+      const broadcast = (eventName, payload) => broadcastTo(workspaceId, eventName, payload);
+      const broadcastSync = () =>
+        broadcastTo(workspaceId, 'sync', {
+          ...store.getPublicSnapshot(),
+          meeting: publicMeeting(workspaceId),
+          onlineUserIds: getOnlineUserIds(workspaceId),
+        });
+      const { clients: sseClients, presence: activePresence, clientsById } = channel(workspaceId);
+      const ch = channel(workspaceId);
+      const fileUpdate = (file, extra = {}) =>
+        broadcast('file_update', { file: { ...file }, updatedBy: actorId, ...extra });
+
       // Server-Sent Events for real-time multi-user sync
       if (req.method === 'GET' && pathname === '/api/events') {
         const clientId = url.searchParams.get('clientId') || '';
-        const userId = url.searchParams.get('userId') || '';
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',
           'Cache-Control': 'no-cache, no-transform',
@@ -193,9 +450,10 @@ function createApp({ dataDir, publicDir }) {
         });
         res.write(': connected\n\n');
         sseClients.add(res);
-        if (clientId && userId) {
-          activePresence.set(clientId, { clientId, userId, lastSeen: Date.now() });
-          broadcast('presence', { onlineUserIds: getOnlineUserIds() });
+        if (clientId) clientsById.set(clientId, res);
+        if (clientId) {
+          activePresence.set(clientId, { clientId, userId: actorId, lastSeen: Date.now() });
+          broadcast('presence', { onlineUserIds: getOnlineUserIds(workspaceId) });
         }
 
         const heartbeat = setInterval(() => {
@@ -209,9 +467,13 @@ function createApp({ dataDir, publicDir }) {
         req.on('close', () => {
           clearInterval(heartbeat);
           sseClients.delete(res);
+          if (clientId && clientsById.get(clientId) === res) {
+            clientsById.delete(clientId);
+            leaveMeeting(workspaceId, clientId);
+          }
           if (clientId) {
             activePresence.delete(clientId);
-            broadcast('presence', { onlineUserIds: getOnlineUserIds() });
+            broadcast('presence', { onlineUserIds: getOnlineUserIds(workspaceId) });
           }
         });
         return;
@@ -220,26 +482,24 @@ function createApp({ dataDir, publicDir }) {
       // Presence heartbeat
       if (req.method === 'POST' && pathname === '/api/presence') {
         const body = await readJsonBody(req);
-        if (body.clientId && body.userId) {
-          activePresence.set(String(body.clientId), {
-            clientId: String(body.clientId),
-            userId: String(body.userId),
-            lastSeen: Date.now(),
-          });
-          const onlineUserIds = getOnlineUserIds();
+        if (body.clientId) {
+          activePresence.set(String(body.clientId), { clientId: String(body.clientId), userId: actorId, lastSeen: Date.now() });
+          const onlineUserIds = getOnlineUserIds(workspaceId);
           broadcast('presence', { onlineUserIds });
           sendJson(res, 200, { onlineUserIds });
           return;
         }
-        sendJson(res, 400, { error: 'clientId and userId required' });
+        sendJson(res, 400, { error: 'clientId required' });
         return;
       }
 
       // Full workspace state
       if (req.method === 'GET' && pathname === '/api/state') {
         sendJson(res, 200, {
-          ...store.getSnapshot(),
-          onlineUserIds: getOnlineUserIds(),
+          ...store.getPublicSnapshot(),
+          meeting: publicMeeting(workspaceId),
+          me: { userId: actorId, workspaceId, role: isOwner ? 'owner' : 'member' },
+          onlineUserIds: getOnlineUserIds(workspaceId),
         });
         return;
       }
@@ -248,6 +508,7 @@ function createApp({ dataDir, publicDir }) {
       if (req.method === 'PATCH' && pathname === '/api/workspace') {
         const body = await readJsonBody(req);
         const workspace = await store.updateWorkspaceSettings(body, actorId);
+        if (body.name) await auth.renameWorkspace(workspaceId, body.name);
         broadcastSync();
         sendJson(res, 200, { workspace });
         return;
@@ -316,6 +577,10 @@ function createApp({ dataDir, publicDir }) {
 
       const userMatch = pathname.match(/^\/api\/users\/([^/]+)$/);
       if (userMatch && req.method === 'PATCH') {
+        if (userMatch[1] !== actorId && !isOwner) {
+          sendJson(res, 403, { error: 'You can only edit your own profile' });
+          return;
+        }
         const body = await readJsonBody(req);
         const user = await store.updateUser(userMatch[1], body);
         broadcastSync();
@@ -559,6 +824,298 @@ function createApp({ dataDir, publicDir }) {
         return;
       }
 
+      // Workflow designer
+      if (req.method === 'PUT' && pathname === '/api/workflows') {
+        const body = await readJsonBody(req);
+        const workflow = await store.saveWorkflow(body.projectId, body, actorId);
+        broadcastSync();
+        sendJson(res, 200, { workflow });
+        return;
+      }
+
+      // ================= Editable docs & slide decks =================
+      if (req.method === 'POST' && pathname === '/api/files') {
+        const body = await readJsonBody(req);
+        const file = await store.createFile(body, actorId);
+        broadcastSync();
+        sendJson(res, 201, { file });
+        return;
+      }
+
+      // Import a .docx / .pptx straight from the computer
+      if (req.method === 'POST' && pathname === '/api/files/import') {
+        const buffer = await readBody(req, 25 * 1024 * 1024);
+        const filename = req.headers['x-file-name'] ? decodeURIComponent(String(req.headers['x-file-name'])) : 'file';
+        const projectId = req.headers['x-project-id'] ? String(req.headers['x-project-id']) : undefined;
+        const file = await importOfficeFile(store, buffer, filename, projectId, actorId);
+        broadcastSync();
+        sendJson(res, 201, { file });
+        return;
+      }
+
+      // Open an uploaded Word/PowerPoint file from the Docs pool for shared editing
+      if (req.method === 'POST' && pathname === '/api/files/from-document') {
+        const body = await readJsonBody(req);
+        const doc = store.getSnapshot().documents.find((d) => d.id === body.documentId);
+        if (!doc) throw Object.assign(new Error('Document not found'), { statusCode: 404 });
+        const buffer = await fsp.readFile(path.join(uploadsDir, path.basename(doc.storedName || doc.url || '')));
+        const file = await importOfficeFile(store, buffer, doc.originalName || doc.title, doc.projectId, actorId);
+        broadcastSync();
+        sendJson(res, 201, { file });
+        return;
+      }
+
+      const fileExportMatch = pathname.match(/^\/api\/files\/([^/]+)\/export$/);
+      if (fileExportMatch && req.method === 'GET') {
+        const file = store.getFile(fileExportMatch[1]);
+        const isDoc = file.kind === 'doc';
+        const buffer = isDoc ? await office.docToDocx(file) : await office.deckToPptx(file, uploadsDir);
+        const safeName = (file.title || 'file').replace(/[^\w\- ]+/g, '').trim().slice(0, 80) || 'file';
+        res.writeHead(200, {
+          'Content-Type': isDoc
+            ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+            : 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+          'Content-Disposition': `attachment; filename="${safeName}.${isDoc ? 'docx' : 'pptx'}"`,
+          'Content-Length': buffer.length,
+          'Cache-Control': 'no-store',
+        });
+        res.end(buffer);
+        return;
+      }
+
+      const slideMatch = pathname.match(/^\/api\/files\/([^/]+)\/slides(?:\/([^/]+))?$/);
+      if (slideMatch) {
+        const [, fileId, slideId] = slideMatch;
+        if (req.method === 'POST' && slideId === 'reorder') {
+          const body = await readJsonBody(req);
+          const { file } = await store.reorderSlides(fileId, Array.isArray(body.order) ? body.order : [], actorId);
+          fileUpdate(file);
+          broadcastSync();
+          sendJson(res, 200, { file });
+          return;
+        }
+        if ((req.method === 'POST' && !slideId) || req.method === 'PUT') {
+          const body = await readJsonBody(req);
+          const { file, slide } = await store.upsertSlide(fileId, slideId || '', body, actorId, { afterId: body.afterId });
+          fileUpdate(file, { slideId: slide.id });
+          broadcastSync();
+          sendJson(res, req.method === 'POST' ? 201 : 200, { file, slide });
+          return;
+        }
+        if (req.method === 'DELETE' && slideId) {
+          const { file } = await store.deleteSlide(fileId, slideId, actorId);
+          fileUpdate(file);
+          broadcastSync();
+          sendJson(res, 200, { file });
+          return;
+        }
+      }
+
+      const fileMatch = pathname.match(/^\/api\/files\/([^/]+)$/);
+      if (fileMatch) {
+        if (req.method === 'GET') {
+          sendJson(res, 200, { file: store.getFile(fileMatch[1]) });
+          return;
+        }
+        if (req.method === 'PATCH') {
+          const body = await readJsonBody(req, 2 * 1024 * 1024);
+          const { file, conflict } = await store.updateFile(fileMatch[1], body, actorId);
+          fileUpdate(file, { clientId: body.clientId || '' });
+          broadcastSync();
+          sendJson(res, 200, { file, conflict });
+          return;
+        }
+        if (req.method === 'DELETE') {
+          const deleted = await store.deleteFile(fileMatch[1], actorId);
+          broadcastSync();
+          sendJson(res, 200, deleted);
+          return;
+        }
+      }
+
+      // "Someone is editing / looking at this file" (not saved)
+      if (req.method === 'POST' && pathname === '/api/files/presence') {
+        const body = await readJsonBody(req);
+        broadcast('file_presence', {
+          fileId: String(body.fileId || ''),
+          clientId: String(body.clientId || ''),
+          userId: actorId,
+          slideId: String(body.slideId || ''),
+          leaving: Boolean(body.leaving),
+          ts: Date.now(),
+        });
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      // ================= Cloud links (Google Drive, OneDrive, Dropbox...) =================
+      if (req.method === 'POST' && pathname === '/api/links') {
+        const body = await readJsonBody(req);
+        const link = await store.createLink(body, actorId);
+        broadcastSync();
+        sendJson(res, 201, { link });
+        return;
+      }
+      const linkMatch = pathname.match(/^\/api\/links\/([^/]+)$/);
+      if (linkMatch && req.method === 'DELETE') {
+        const deleted = await store.deleteLink(linkMatch[1], actorId);
+        broadcastSync();
+        sendJson(res, 200, deleted);
+        return;
+      }
+
+      // ================= Submit completed work & review =================
+      const todoWorkMatch = pathname.match(/^\/api\/todos\/([^/]+)\/(submit|review)$/);
+      if (todoWorkMatch && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const todo =
+          todoWorkMatch[2] === 'submit'
+            ? await store.submitTodo(todoWorkMatch[1], body, actorId)
+            : await store.reviewTodo(todoWorkMatch[1], body, actorId, { isOwner });
+        broadcastSync();
+        sendJson(res, 200, { todo });
+        return;
+      }
+
+      // ================= Meeting room: calls, screen share, Meet link =================
+      if (pathname.startsWith('/api/meeting')) {
+        const body = req.method === 'POST' || req.method === 'PATCH' ? await readJsonBody(req) : {};
+        const m = ch.meeting;
+        const cleanLink = (v) => (/^https:\/\/meet\.google\.com\/[a-z0-9-]+(\?[^\s]*)?$/i.test(String(v || '').trim()) ? String(v).trim() : '');
+
+        if (req.method === 'POST' && pathname === '/api/meeting/start') {
+          if (m) throw Object.assign(new Error('A meeting is already running. Join it instead.'), { statusCode: 409 });
+          if (body.meetLink && !cleanLink(body.meetLink)) throw Object.assign(new Error('Google Meet links look like https://meet.google.com/abc-defg-hij'), { statusCode: 400 });
+          ch.meeting = {
+            id: `mtg_${Date.now().toString(36)}`,
+            title: String(body.title || 'Team meeting').trim().slice(0, 120) || 'Team meeting',
+            organizerId: actorId,
+            projectId: body.projectId || '',
+            meetLink: cleanLink(body.meetLink),
+            startedAt: new Date().toISOString(),
+            participants: new Map(),
+            agentIds: new Set(),
+            attendeeIds: new Set([actorId]),
+          };
+          broadcastMeeting(workspaceId);
+          sendJson(res, 201, { meeting: publicMeeting(workspaceId) });
+          return;
+        }
+        if (!m) throw Object.assign(new Error('No meeting is running'), { statusCode: 404 });
+        const isOrganizer = m.organizerId === actorId || isOwner;
+
+        if (req.method === 'POST' && pathname === '/api/meeting/join') {
+          const clientId = String(body.clientId || '');
+          if (!clientsById.has(clientId)) throw Object.assign(new Error('Live connection not ready yet, try again'), { statusCode: 409 });
+          m.participants.set(clientId, { clientId, userId: actorId, mic: Boolean(body.mic), cam: Boolean(body.cam), screen: false, joinedAt: new Date().toISOString() });
+          m.attendeeIds.add(actorId);
+          broadcastMeeting(workspaceId);
+          sendJson(res, 200, { meeting: publicMeeting(workspaceId) });
+          return;
+        }
+        if (req.method === 'POST' && pathname === '/api/meeting/leave') {
+          leaveMeeting(workspaceId, String(body.clientId || ''));
+          sendJson(res, 200, { meeting: publicMeeting(workspaceId) });
+          return;
+        }
+        if (req.method === 'POST' && pathname === '/api/meeting/media') {
+          const p = m.participants.get(String(body.clientId || ''));
+          if (p && p.userId === actorId) {
+            for (const k of ['mic', 'cam', 'screen']) if (typeof body[k] === 'boolean') p[k] = body[k];
+            broadcastMeeting(workspaceId);
+          }
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+        // WebRTC signalling: pass offers/answers/ICE candidates between two browsers
+        if (req.method === 'POST' && pathname === '/api/meeting/signal') {
+          const from = String(body.clientId || '');
+          const to = String(body.to || '');
+          const sender = m.participants.get(from);
+          if (!sender || sender.userId !== actorId || !m.participants.has(to)) {
+            throw Object.assign(new Error('Both people must be in the meeting'), { statusCode: 400 });
+          }
+          sendToClient(workspaceId, to, 'rtc', { from, fromUserId: actorId, data: body.data });
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+        if (req.method === 'PATCH' && pathname === '/api/meeting') {
+          if (!isOrganizer) throw Object.assign(new Error('Only the organizer can change the meeting'), { statusCode: 403 });
+          if (body.title) m.title = String(body.title).trim().slice(0, 120) || m.title;
+          if (body.meetLink !== undefined) {
+            if (body.meetLink && !cleanLink(body.meetLink)) throw Object.assign(new Error('Google Meet links look like https://meet.google.com/abc-defg-hij'), { statusCode: 400 });
+            m.meetLink = cleanLink(body.meetLink);
+          }
+          broadcastMeeting(workspaceId);
+          sendJson(res, 200, { meeting: publicMeeting(workspaceId) });
+          return;
+        }
+        if (req.method === 'POST' && pathname === '/api/meeting/agent') {
+          const agent = store.getSnapshot().users.find((u) => u.id === body.agentId && u.isAgent);
+          if (!agent) throw Object.assign(new Error('Agent not found'), { statusCode: 404 });
+          if (body.remove) {
+            m.agentIds.delete(agent.id);
+            await store.updateAgent(agent.id, { status: 'idle' });
+          } else {
+            m.agentIds.add(agent.id);
+            m.attendeeIds.add(agent.id);
+            await store.updateAgent(agent.id, { status: 'in meeting' });
+          }
+          broadcastMeeting(workspaceId);
+          broadcastSync();
+          sendJson(res, 200, { meeting: publicMeeting(workspaceId) });
+          return;
+        }
+        if (req.method === 'POST' && pathname === '/api/meeting/end') {
+          if (!isOrganizer) throw Object.assign(new Error('Only the organizer or workspace owner can end the meeting'), { statusCode: 403 });
+          ch.meeting = null;
+          const record = { ...m, attendeeIds: Array.from(m.attendeeIds) };
+          await store.recordMeeting(record);
+          const agentIds = Array.from(m.agentIds);
+          if (agentIds.length) await agents.agentMeetingNotes(store, agentIds[0], record);
+          for (const id of agentIds.slice(1)) await store.updateAgent(id, { status: 'idle' });
+          broadcastMeeting(workspaceId);
+          broadcastSync();
+          sendJson(res, 200, { ended: true });
+          return;
+        }
+        sendJson(res, 404, { error: 'Route not found' });
+        return;
+      }
+
+      // ================= AI agent members (simulated) =================
+      if (req.method === 'POST' && pathname === '/api/agents') {
+        const body = await readJsonBody(req);
+        const agent = await store.createAgent(body, actorId);
+        broadcastSync();
+        sendJson(res, 201, { agent });
+        return;
+      }
+      const agentMatch = pathname.match(/^\/api\/agents\/([^/]+)(?:\/(report|work|edit))?$/);
+      if (agentMatch) {
+        const [, agentId, action] = agentMatch;
+        if (req.method === 'DELETE' && !action) {
+          if (ch.meeting) ch.meeting.agentIds.delete(agentId);
+          const removed = await store.removeAgent(agentId, actorId, { isOwner });
+          broadcastSync();
+          sendJson(res, 200, removed);
+          return;
+        }
+        if (req.method === 'POST' && action) {
+          const body = await readJsonBody(req);
+          let result;
+          if (action === 'report') result = await agents.agentReport(store, agentId, body.projectId);
+          else if (action === 'work') result = await agents.agentWork(store, agentId);
+          else {
+            result = await agents.agentEditFile(store, agentId, String(body.fileId || ''));
+            fileUpdate(result.file, { updatedBy: agentId, ...(result.slide ? { slideId: result.slide.id } : {}) });
+          }
+          broadcastSync();
+          sendJson(res, 200, result);
+          return;
+        }
+      }
+
       // Reels (Watch Together)
       if (req.method === 'POST' && pathname === '/api/reels') {
         const body = await readJsonBody(req);
@@ -609,20 +1166,6 @@ function createApp({ dataDir, publicDir }) {
         return;
       }
 
-      // Uploaded media (images & video reels)
-      if (req.method === 'GET' && pathname.startsWith('/uploads/')) {
-        const rel = pathname.slice('/uploads/'.length);
-        await serveStaticFile(req, res, store.uploadsDir, rel);
-        return;
-      }
-
-      // Static frontend
-      if (req.method === 'GET') {
-        const rel = pathname === '/' ? 'index.html' : pathname.slice(1);
-        await serveStaticFile(req, res, publicDir, rel);
-        return;
-      }
-
       sendJson(res, 404, { error: 'Route not found' });
     } catch (err) {
       sendError(res, err);
@@ -631,19 +1174,22 @@ function createApp({ dataDir, publicDir }) {
 
   return {
     server,
-    store,
+    auth,
+    getStore,
     async start(port = Number(process.env.PORT) || 3456, host = '0.0.0.0') {
-      await ensureStoreReady();
+      await ensureReady();
       await new Promise((resolve) => server.listen(port, host, resolve));
       return server.address();
     },
     async close() {
-      for (const client of sseClients) {
-        try {
-          client.end();
-        } catch {}
+      for (const { clients } of channels.values()) {
+        for (const client of clients) {
+          try {
+            client.end();
+          } catch {}
+        }
+        clients.clear();
       }
-      sseClients.clear();
       await new Promise((resolve) => server.close(resolve));
     },
   };
@@ -651,7 +1197,7 @@ function createApp({ dataDir, publicDir }) {
 
 const rootDir = __dirname;
 const app = createApp({
-  dataDir: path.join(rootDir, 'data'),
+  dataDir: process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(rootDir, 'data'),
   publicDir: path.join(rootDir, 'public'),
 });
 

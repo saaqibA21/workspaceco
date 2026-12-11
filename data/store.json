@@ -36,6 +36,14 @@
       "color": "#0f766e",
       "createdBy": "usr_partner",
       "createdAt": "2026-12-09T13:01:24.662Z"
+    },
+    {
+      "id": "proj_6bc7c30e-811",
+      "name": "new",
+      "description": "",
+      "color": "#f39c12",
+      "createdBy": "usr_owner",
+      "createdAt": "2026-12-11T05:13:16.650Z"
     }
   ],
   "discussions": [
@@ -62,6 +70,38 @@
   ],
   "notes": [
     {
+      "id": "note_db0fa75d-e30",
+      "projectId": "proj_6bc7c30e-811",
+      "title": "fe",
+      "points": [
+        {
+          "id": "pt_341cdf28-0bd",
+          "text": "e",
+          "highlighted": false
+        }
+      ],
+      "tags": [],
+      "color": "sky",
+      "pinned": true,
+      "createdBy": "usr_owner",
+      "updatedBy": "usr_owner",
+      "createdAt": "2026-12-11T10:30:51.229Z",
+      "updatedAt": "2026-12-11T10:30:51.229Z"
+    },
+    {
+      "id": "note_d56bf376-137",
+      "projectId": "proj_6bc7c30e-811",
+      "title": "we have to finnish this to day",
+      "points": [],
+      "tags": [],
+      "color": "amber",
+      "pinned": true,
+      "createdBy": "usr_owner",
+      "updatedBy": "usr_owner",
+      "createdAt": "2026-12-11T05:18:42.360Z",
+      "updatedAt": "2026-12-11T05:18:42.360Z"
+    },
+    {
       "id": "note_9ae12697-4fa",
       "projectId": "proj_launch",
       "title": "Sticky Note",
@@ -79,35 +119,22 @@
       "updatedBy": "usr_owner",
       "createdAt": "2026-12-09T13:05:29.007Z",
       "updatedAt": "2026-12-09T13:05:29.007Z"
-    },
-    {
-      "id": "note_welcome",
-      "title": "Welcome to Common Ground",
-      "points": [
-        {
-          "id": "pt_1",
-          "text": "Switch or add users in the top-right bar to collaborate live.",
-          "highlighted": true
-        },
-        {
-          "id": "pt_2",
-          "text": "Jot quick points, assign to-dos, upload reference images, and track shared accounts.",
-          "highlighted": false
-        }
-      ],
-      "tags": [
-        "getting-started"
-      ],
-      "color": "default",
-      "pinned": true,
-      "createdBy": "usr_owner",
-      "updatedBy": "usr_owner",
-      "createdAt": "2026-12-09T12:44:19.959Z",
-      "updatedAt": "2026-12-09T12:44:19.959Z",
-      "projectId": "proj_general"
     }
   ],
   "todos": [
+    {
+      "id": "todo_6a0f35c1-280",
+      "projectId": "proj_launch",
+      "title": "This is the Launch Sprint discussion space — each project keeps its own center conversation.",
+      "done": false,
+      "priority": "medium",
+      "assigneeId": "",
+      "dueDate": "",
+      "createdBy": "usr_owner",
+      "updatedBy": "usr_owner",
+      "createdAt": "2026-12-11T05:13:02.631Z",
+      "updatedAt": "2026-12-11T05:13:02.631Z"
+    },
     {
       "id": "todo_sample_1",
       "title": "Set up team members in the user switcher",
@@ -123,7 +150,37 @@
     }
   ],
   "images": [],
+  "documents": [],
+  "books": [
+    {
+      "id": "book_main",
+      "name": "Main Ledger",
+      "color": "#3e2e24",
+      "icon": "ML",
+      "createdBy": "usr_owner",
+      "createdAt": "2026-12-11T05:07:43.295Z"
+    },
+    {
+      "id": "book_petty",
+      "name": "Petty Cash",
+      "color": "#0f766e",
+      "icon": "PC",
+      "createdBy": "usr_partner",
+      "createdAt": "2026-12-11T05:07:43.295Z"
+    }
+  ],
   "accounts": [],
+  "whiteboard": {
+    "proj_6bc7c30e-811": []
+  },
+  "workflows": {
+    "proj_6bc7c30e-811": {
+      "nodes": [],
+      "edges": [],
+      "updatedBy": "usr_owner",
+      "updatedAt": "2026-12-11T10:23:23.726Z"
+    }
+  },
   "reels": [
     {
       "id": "reel_87f29e8e-856",
@@ -172,6 +229,102 @@
     }
   ],
   "activity": [
+    {
+      "id": "act_2d94e451-763",
+      "userId": "usr_owner",
+      "action": "created",
+      "entityType": "note",
+      "summary": "Pinned sticky \"fe\" (1 points)",
+      "createdAt": "2026-12-11T10:30:51.229Z"
+    },
+    {
+      "id": "act_5274c57b-6ac",
+      "userId": "usr_owner",
+      "action": "deleted",
+      "entityType": "document",
+      "summary": "Removed document \"ann project report.pdf\"",
+      "createdAt": "2026-12-11T10:22:59.490Z"
+    },
+    {
+      "id": "act_617f2be6-77c",
+      "userId": "usr_owner",
+      "action": "uploaded",
+      "entityType": "document",
+      "summary": "Uploaded document \"ann project report.pdf\"",
+      "createdAt": "2026-12-11T10:22:51.676Z"
+    },
+    {
+      "id": "act_557055b4-8d0",
+      "userId": "usr_owner",
+      "action": "created",
+      "entityType": "note",
+      "summary": "Pinned sticky \"we have to finnish this to day\" (0 points)",
+      "createdAt": "2026-12-11T05:18:42.361Z"
+    },
+    {
+      "id": "act_94d2b7d1-2f1",
+      "userId": "usr_owner",
+      "action": "cleared",
+      "entityType": "whiteboard",
+      "summary": "Cleared center whiteboard canvas",
+      "createdAt": "2026-12-11T05:13:33.139Z"
+    },
+    {
+      "id": "act_d631b3a9-c54",
+      "userId": "usr_owner",
+      "action": "cleared",
+      "entityType": "whiteboard",
+      "summary": "Cleared center whiteboard canvas",
+      "createdAt": "2026-12-11T05:13:32.913Z"
+    },
+    {
+      "id": "act_2d58f431-b04",
+      "userId": "usr_owner",
+      "action": "cleared",
+      "entityType": "whiteboard",
+      "summary": "Cleared center whiteboard canvas",
+      "createdAt": "2026-12-11T05:13:32.712Z"
+    },
+    {
+      "id": "act_d24cde5b-209",
+      "userId": "usr_owner",
+      "action": "created",
+      "entityType": "project",
+      "summary": "Created project \"new\"",
+      "createdAt": "2026-12-11T05:13:16.650Z"
+    },
+    {
+      "id": "act_f9b5aa37-3f6",
+      "userId": "usr_owner",
+      "action": "created",
+      "entityType": "todo",
+      "summary": "Added task \"This is the Launch Sprint discussion space — each project keeps its own center conversation.\"",
+      "createdAt": "2026-12-11T05:13:02.631Z"
+    },
+    {
+      "id": "act_ef7dbe35-125",
+      "userId": "usr_owner",
+      "action": "deleted",
+      "entityType": "note",
+      "summary": "Removed sticky \"Welcome to Common Ground\"",
+      "createdAt": "2026-12-09T15:57:39.187Z"
+    },
+    {
+      "id": "act_8383b941-34c",
+      "userId": "usr_owner",
+      "action": "updated",
+      "entityType": "note",
+      "summary": "Updated sticky \"Welcome to Common Ground\"",
+      "createdAt": "2026-12-09T15:57:37.240Z"
+    },
+    {
+      "id": "act_3555baa1-d57",
+      "userId": "usr_owner",
+      "action": "updated",
+      "entityType": "note",
+      "summary": "Updated sticky \"Welcome to Common Ground\"",
+      "createdAt": "2026-12-09T15:57:37.096Z"
+    },
     {
       "id": "act_7def0529-0a5",
       "userId": "usr_owner",

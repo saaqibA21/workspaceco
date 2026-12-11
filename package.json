@@ -9,6 +9,11 @@
   },
   "license": "MIT",
   "dependencies": {
-    "@vercel/blob": "^2.9.0"
+    "@vercel/blob": "^2.9.0",
+    "docx": "^9.16.2",
+    "htmlparser2": "^8.0.2",
+    "jszip": "^3.10.2",
+    "mammoth": "^1.13.1",
+    "pptxgenjs": "^4.0.1"
   }
 }

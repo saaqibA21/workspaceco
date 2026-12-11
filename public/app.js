@@ -26,7 +26,9 @@
     onlineUserIds: [],
   };
 
-  let activeUserId = localStorage.getItem('cg_user_id') || '';
+  let activeUserId = '';
+  let me = { account: null, workspaces: [] };
+  let activeWorkspaceId = localStorage.getItem('cg_workspace_id') || '';
   let activeProjectId = localStorage.getItem('cg_project_id') || '';
   let activeBookId = localStorage.getItem('cg_book_id') || '';
   let activePool = localStorage.getItem('cg_pool') || 'images';
@@ -55,9 +57,9 @@
   const DEFAULT_LAYOUT = {
     freeMode: false,
     columns: {
-      left: ['stickies', 'pool', 'todos'],
-      center: ['whiteboard', 'discussion', 'kpis'],
-      right: ['book', 'schedule'],
+      left: ['stickies', 'files', 'pool', 'todos'],
+      center: ['whiteboard', 'workflow', 'discussion', 'kpis'],
+      right: ['meeting', 'book', 'schedule'],
     },
     sizes: {},
     freeRects: {},
@@ -65,7 +67,7 @@
 
   let layoutState = (() => {
     try {
-      const raw = localStorage.getItem('cg_layout_v3');
+      const raw = localStorage.getItem('cg_layout_v5');
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && parsed.columns) return parsed;
@@ -151,29 +153,323 @@
   async function api(url, options = {}) {
     const headers = {
       'Content-Type': 'application/json',
-      ...(activeUserId ? { 'X-User-Id': activeUserId } : {}),
+      ...(activeWorkspaceId ? { 'X-Workspace-Id': activeWorkspaceId } : {}),
       ...(options.headers || {}),
     };
     const res = await fetch(url, { ...options, headers });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && !url.startsWith('/api/auth/')) {
+      showAuthScreen('login');
+    }
     if (!res.ok) {
       throw new Error(data.error || `Request failed (${res.status})`);
     }
     return data;
   }
 
+  function uploadHeaders(extra = {}) {
+    return { ...(activeWorkspaceId ? { 'X-Workspace-Id': activeWorkspaceId } : {}), ...extra };
+  }
+
+  // =====================================================
+  // LOGIN, SIGNUP & WORKSPACES
+  // =====================================================
+  let authMode = 'login';
+
+  function setAuthMode(mode) {
+    authMode = mode;
+    $$('.auth-tab').forEach((t) => t.classList.toggle('active', t.dataset.authTab === mode));
+    $$('.signup-only').forEach((f) => f.classList.toggle('hidden', mode !== 'signup'));
+    $('#auth-name').required = mode === 'signup';
+    $('#auth-password').autocomplete = mode === 'signup' ? 'new-password' : 'current-password';
+    $('#auth-submit-btn').textContent = mode === 'signup' ? 'Create account' : 'Log in';
+    $('#auth-error').classList.add('hidden');
+  }
+
+  function showAuthScreen(step) {
+    if (eventSource) {
+      eventSource.close();
+      eventSource = null;
+    }
+    document.body.classList.add('auth-locked');
+    $('#auth-screen').classList.remove('hidden');
+    $('#auth-step-login').classList.toggle('hidden', step !== 'login');
+    $('#auth-step-workspace').classList.toggle('hidden', step !== 'workspace');
+    if (step === 'workspace') $('#auth-hello-name').textContent = me.account?.name || '';
+  }
+
+  function hideAuthScreen() {
+    document.body.classList.remove('auth-locked');
+    $('#auth-screen').classList.add('hidden');
+  }
+
+  function pendingInviteCode() {
+    return new URLSearchParams(location.search).get('invite') || '';
+  }
+
+  function clearInviteFromUrl() {
+    if (pendingInviteCode()) history.replaceState(null, '', location.pathname);
+  }
+
+  async function enterApp(preferredWorkspaceId) {
+    if (!me.account) {
+      showAuthScreen('login');
+      return;
+    }
+    // An invite link joins the team automatically once you're logged in
+    const invite = pendingInviteCode();
+    if (invite) {
+      try {
+        const joined = await api('/api/workspaces/join', { method: 'POST', body: JSON.stringify({ code: invite }) });
+        me = joined;
+        preferredWorkspaceId = joined.workspaceId;
+        showToast('You joined the workspace!');
+      } catch (err) {
+        showToast(err.message);
+      }
+      clearInviteFromUrl();
+    }
+    if (!me.workspaces.length) {
+      showAuthScreen('workspace');
+      return;
+    }
+    const ids = me.workspaces.map((w) => w.id);
+    activeWorkspaceId = [preferredWorkspaceId, activeWorkspaceId, me.lastWorkspaceId].find((id) => id && ids.includes(id)) || ids[0];
+    localStorage.setItem('cg_workspace_id', activeWorkspaceId);
+    hideAuthScreen();
+    await loadInitialState();
+  }
+
+  async function refreshMe() {
+    me = await api('/api/auth/me', { method: 'GET' });
+    renderAccountMenu();
+    return me;
+  }
+
+  async function switchWorkspace(workspaceId) {
+    if (!workspaceId || workspaceId === activeWorkspaceId) return;
+    activeWorkspaceId = workspaceId;
+    localStorage.setItem('cg_workspace_id', workspaceId);
+    activeProjectId = '';
+    activeBookId = '';
+    wfProjectId = '';
+    $('#profile-popover').classList.add('hidden');
+    await loadInitialState();
+    showToast(`Switched to ${getActiveWorkspaceInfo()?.name || 'workspace'}`);
+  }
+
+  function getActiveWorkspaceInfo() {
+    return me.workspaces.find((w) => w.id === activeWorkspaceId) || null;
+  }
+
+  function renderAccountMenu() {
+    const acc = me.account;
+    if (!acc) return;
+    $('#me-name').textContent = acc.name;
+    $('#me-email').textContent = acc.email;
+    $('#me-avatar').textContent = acc.name.slice(0, 2).toUpperCase();
+    $('#me-avatar').style.background = acc.color;
+    const sel = $('#workspace-select');
+    sel.innerHTML = '';
+    for (const w of me.workspaces) {
+      sel.appendChild(el('option', { value: w.id, text: `${w.name} (${w.memberCount})` }));
+    }
+    sel.value = activeWorkspaceId;
+    const info = getActiveWorkspaceInfo();
+    const pill = $('#workspace-role-pill');
+    pill.textContent = info?.role || 'member';
+    pill.classList.toggle('owner', info?.role === 'owner');
+  }
+
+  function inviteLink(code) {
+    return `${location.origin}${location.pathname}?invite=${encodeURIComponent(code)}`;
+  }
+
+  async function openInviteModal() {
+    $('#profile-popover').classList.add('hidden');
+    await refreshMe().catch(() => {});
+    const info = getActiveWorkspaceInfo();
+    if (!info) return;
+    const isOwner = info.role === 'owner';
+    $('#invite-ws-name').textContent = info.name;
+    $('#invite-owner-area').classList.toggle('hidden', !isOwner);
+    $('#invite-member-note').classList.toggle('hidden', isOwner);
+    if (isOwner) $('#invite-code').textContent = info.inviteCode;
+    const list = $('#member-admin-list');
+    list.innerHTML = '';
+    const members = isOwner
+      ? info.members
+      : state.users.filter((u) => u.accountId).map((u) => ({ name: u.name, color: u.color, userId: u.id, email: '' }));
+    for (const m of members) {
+      const u = state.users.find((x) => x.id === m.userId);
+      const online = (state.onlineUserIds || []).includes(m.userId);
+      list.appendChild(
+        el('li', {}, [
+          el('div', { class: 'signed-in-avatar', style: `background:${u?.color || m.color || '#64748b'}`, text: (u?.name || m.name || '?').slice(0, 2).toUpperCase() }),
+          el('div', { class: 'signed-in-text' }, [
+            el('strong', { text: `${u?.name || m.name}${online ? ' · online' : ''}` }),
+            el('span', { class: 'muted-text', text: m.email || '' }),
+          ]),
+          el('span', { class: `role-pill ${m.role === 'owner' ? 'owner' : ''}`, text: m.role || 'member' }),
+          isOwner && m.role !== 'owner'
+            ? el('button', {
+                type: 'button',
+                class: 'btn btn-danger btn-sm',
+                text: 'Remove',
+                onclick: async () => {
+                  if (!confirm(`Remove ${u?.name || m.name} from ${info.name}? They will lose access.`)) return;
+                  try {
+                    me = await api(`/api/workspaces/${info.id}/members/${m.id}`, { method: 'DELETE' });
+                    openInviteModal();
+                  } catch (err) {
+                    showToast(err.message);
+                  }
+                },
+              })
+            : null,
+        ])
+      );
+    }
+    if (!$('#invite-modal').open) $('#invite-modal').showModal();
+  }
+
+  let wsModalMode = 'create';
+  function openWorkspaceModal(mode) {
+    wsModalMode = mode;
+    $('#profile-popover').classList.add('hidden');
+    $('#ws-modal-title').textContent = mode === 'create' ? 'New workspace' : 'Join a workspace';
+    $('#ws-modal-label').textContent = mode === 'create' ? 'Workspace name' : 'Invite code';
+    $('#ws-modal-submit').textContent = mode === 'create' ? 'Create' : 'Join';
+    $('#ws-modal-input').value = '';
+    $('#ws-modal').showModal();
+  }
+
+  async function createOrJoinWorkspace(mode, value) {
+    const result =
+      mode === 'create'
+        ? await api('/api/workspaces', { method: 'POST', body: JSON.stringify({ name: value }) })
+        : await api('/api/workspaces/join', { method: 'POST', body: JSON.stringify({ code: value }) });
+    me = result;
+    activeProjectId = '';
+    activeBookId = '';
+    wfProjectId = '';
+    await enterApp(result.workspaceId);
+    showToast(mode === 'create' ? `Created "${value}"` : 'Joined the workspace');
+  }
+
+  function bindAuthEvents() {
+    $$('.auth-tab').forEach((t) => t.addEventListener('click', () => setAuthMode(t.dataset.authTab)));
+    $('#auth-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errEl = $('#auth-error');
+      errEl.classList.add('hidden');
+      const btn = $('#auth-submit-btn');
+      btn.disabled = true;
+      try {
+        const body = { email: $('#auth-email').value.trim(), password: $('#auth-password').value };
+        if (authMode === 'signup') {
+          body.name = $('#auth-name').value.trim();
+          body.inviteCode = $('#auth-invite').value.trim() || undefined;
+        }
+        me = await api(authMode === 'signup' ? '/api/auth/register' : '/api/auth/login', { method: 'POST', body: JSON.stringify(body) });
+        if (body.inviteCode && pendingInviteCode()) clearInviteFromUrl();
+        $('#auth-password').value = '';
+        await enterApp();
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    const showWsError = (err) => {
+      $('#ws-error').textContent = err.message;
+      $('#ws-error').classList.remove('hidden');
+    };
+    $('#create-ws-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try { await createOrJoinWorkspace('create', $('#create-ws-name').value.trim()); } catch (err) { showWsError(err); }
+    });
+    $('#join-ws-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try { await createOrJoinWorkspace('join', $('#join-ws-code').value.trim()); } catch (err) { showWsError(err); }
+    });
+    const logout = async () => {
+      await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
+      me = { account: null, workspaces: [] };
+      activeUserId = '';
+      $('#profile-popover').classList.add('hidden');
+      setAuthMode('login');
+      showAuthScreen('login');
+    };
+    $('#logout-btn').addEventListener('click', logout);
+    $('#auth-logout-btn').addEventListener('click', logout);
+    $('#workspace-select').addEventListener('change', (e) => switchWorkspace(e.target.value).catch((err) => showToast(err.message)));
+    $('#invite-btn').addEventListener('click', () => openInviteModal());
+    $('#new-workspace-btn').addEventListener('click', () => openWorkspaceModal('create'));
+    $('#join-workspace-btn').addEventListener('click', () => openWorkspaceModal('join'));
+    $('#close-ws-modal').addEventListener('click', () => $('#ws-modal').close());
+    $('#ws-modal-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const value = $('#ws-modal-input').value.trim();
+      if (!value) return;
+      try {
+        await createOrJoinWorkspace(wsModalMode, value);
+        $('#ws-modal').close();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+    $('#close-invite-modal').addEventListener('click', () => $('#invite-modal').close());
+    $('#copy-invite-link-btn').addEventListener('click', async () => {
+      const link = inviteLink($('#invite-code').textContent);
+      try {
+        await navigator.clipboard.writeText(link);
+        showToast('Invite link copied');
+      } catch {
+        prompt('Copy this invite link', link);
+      }
+    });
+    $('#regen-invite-btn').addEventListener('click', async () => {
+      if (!confirm('Make a new code? The old code and link will stop working.')) return;
+      try {
+        await api(`/api/workspaces/${activeWorkspaceId}/invite`, { method: 'POST' });
+        await openInviteModal();
+        showToast('New invite code ready');
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+  }
+
+  async function boot() {
+    const invite = pendingInviteCode();
+    if (invite) {
+      $('#auth-invite').value = invite;
+      setAuthMode('signup');
+    } else {
+      setAuthMode('login');
+    }
+    try {
+      me = await api('/api/auth/me', { method: 'GET' });
+    } catch {
+      me = { account: null, workspaces: [] };
+    }
+    if (me.account) await enterApp();
+    else showAuthScreen('login');
+  }
+
   async function loadInitialState() {
     const data = await api('/api/state', { method: 'GET' });
+    activeUserId = data.me?.userId || activeUserId;
     applyState(data);
     connectEvents();
+    refreshMe().catch(() => {});
+    sendPresenceHeartbeat();
   }
 
   function applyState(nextState) {
     state = nextState;
-    if (!state.users.some((u) => u.id === activeUserId)) {
-      activeUserId = state.users[0]?.id || '';
-      if (activeUserId) localStorage.setItem('cg_user_id', activeUserId);
-    }
     if (!state.projects.some((p) => p.id === activeProjectId)) {
       activeProjectId = state.projects[0]?.id || '';
       if (activeProjectId) localStorage.setItem('cg_project_id', activeProjectId);
@@ -190,16 +486,12 @@
       eventSource.close();
       eventSource = null;
     }
-    const qs = new URLSearchParams({ clientId, userId: activeUserId });
+    const qs = new URLSearchParams({ clientId, workspaceId: activeWorkspaceId });
     eventSource = new EventSource(`/api/events?${qs.toString()}`);
 
     const dot = $('#live-status-dot');
     const txt = $('#live-status-text');
 
-    eventSource.onopen = () => {
-      dot.classList.add('connected');
-      txt.textContent = 'Live Sync';
-    };
 
     eventSource.onerror = () => {
       dot.classList.remove('connected');
@@ -219,6 +511,19 @@
         renderPresence();
       } catch {}
     });
+
+    for (const name of FORWARDED_EVENTS) {
+      eventSource.addEventListener(name, (evt) => {
+        try {
+          CG.emit(`sse:${name}`, JSON.parse(evt.data));
+        } catch {}
+      });
+    }
+    eventSource.onopen = () => {
+      dot.classList.add('connected');
+      txt.textContent = 'Live Sync';
+      CG.emit('connected');
+    };
 
     eventSource.addEventListener('reel_sync', (evt) => {
       try {
@@ -248,7 +553,7 @@
     try {
       await api('/api/presence', {
         method: 'POST',
-        body: JSON.stringify({ clientId, userId: activeUserId }),
+        body: JSON.stringify({ clientId }),
       });
     } catch {}
   }
@@ -279,17 +584,6 @@
     renderAccountBook();
   }
 
-  function switchActiveUser(userId) {
-    activeUserId = userId;
-    localStorage.setItem('cg_user_id', activeUserId);
-    renderProfileAndProjects();
-    renderCenterHero();
-    renderTodos();
-    connectEvents();
-    sendPresenceHeartbeat();
-  }
-
-  // PROFILE FAB & PROJECT PILLS
   function renderProfileAndProjects() {
     $('#workspace-title').textContent = state.workspace?.name || 'Common Ground';
     const current = getUser(activeUserId);
@@ -298,13 +592,7 @@
     $('#profile-fab-btn').title = `${current.name} — Workspace Menu`;
     $('#quick-actor-label').textContent = `Posting as ${current.name}`;
 
-    const userSelect = $('#active-user-select');
-    userSelect.innerHTML = '';
-    for (const u of state.users) {
-      const opt = el('option', { value: u.id, text: u.role ? `${u.name} (${u.role})` : u.name });
-      if (u.id === activeUserId) opt.selected = true;
-      userSelect.appendChild(opt);
-    }
+    renderAccountMenu();
 
     const pillsWrap = $('#project-pills');
     pillsWrap.innerHTML = '';
@@ -400,11 +688,7 @@
           {
             type: 'button',
             class: `day-pill ${iso === selectedDate ? 'active' : ''}`,
-            onclick: () => {
-              selectedDate = iso;
-              $('#sch-date').value = iso;
-              renderCenterHero();
-            },
+            onclick: () => selectCalendarDate(iso),
           },
           [
             el('strong', { text: String(d.getDate()) }),
@@ -417,7 +701,7 @@
 
     const teamGrid = $('#team-cards-grid');
     teamGrid.innerHTML = '';
-    for (const u of state.users) {
+    for (const u of state.users.filter((x) => !x.isAgent)) {
       const count =
         state.notes.filter((n) => n.createdBy === u.id).length +
         state.todos.filter((t) => t.createdBy === u.id || t.assigneeId === u.id).length +
@@ -429,7 +713,7 @@
           'div',
           {
             class: `team-member-card ${u.id === activeUserId ? 'active' : ''}`,
-            onclick: () => switchActiveUser(u.id),
+            title: u.accountId ? 'Workspace member' : 'Member without a login',
           },
           [
             el('div', { class: 'team-member-left' }, [
@@ -450,7 +734,11 @@
     }
   }
 
-  // LEFT: TWO-COLUMN STICKY NOTES
+  // LEFT: STICKY NOTES (big, animated, flippable)
+  const noteStamps = new Map(); // noteId -> { updatedAt, pointIds:Set }
+  const flippedNotes = new Set();
+  let notesRenderedOnce = false;
+
   function renderStickyNotes() {
     const scopeBtn = $('#notes-scope-btn');
     scopeBtn.textContent = notesProjectOnly ? 'This Project' : 'All Projects';
@@ -463,13 +751,21 @@
     $('#badge-notes').textContent = String(visibleNotes.length);
 
     const wall = $('#notes-grid');
+    const focused = document.activeElement;
+    const focusedNoteId = focused && wall.contains(focused) ? focused.dataset.noteInput : '';
     wall.innerHTML = '';
     if (visibleNotes.length === 0) {
       wall.appendChild(el('div', { class: 'empty-state', style: 'grid-column:1/-1;', text: 'No sticky notes yet. Click "+ Sticky"!' }));
+      notesRenderedOnce = true;
       return;
     }
 
-    for (const note of visibleNotes) {
+    visibleNotes.forEach((note, index) => {
+      const prev = noteStamps.get(note.id);
+      const isNew = !prev;
+      const isChanged = prev && prev.updatedAt !== note.updatedAt;
+      const prevPointIds = prev ? prev.pointIds : new Set();
+
       const tintClass = `tint-${note.color || 'amber'}`;
       const pointsList = el('ul', { class: 'sticky-points-list' });
 
@@ -478,6 +774,7 @@
           type: 'button',
           class: `point-star ${pt.highlighted ? 'highlighted' : ''}`,
           text: pt.highlighted ? '★' : '☆',
+          title: 'Highlight point',
           onclick: async () => {
             const nextPoints = note.points.map((p) => (p.id === pt.id ? { ...p, highlighted: !p.highlighted } : p));
             await updateNotePoints(note.id, nextPoints);
@@ -486,15 +783,17 @@
         const removePtBtn = el('button', {
           type: 'button',
           class: 'btn btn-danger btn-sm',
-          style: 'margin-left:auto;padding:0 3px;',
+          style: 'margin-left:auto;padding:0 5px;',
           text: '×',
+          title: 'Remove point',
           onclick: async () => {
             const nextPoints = note.points.filter((p) => p.id !== pt.id);
             await updateNotePoints(note.id, nextPoints);
           },
         });
+        const isNewPoint = !isNew && notesRenderedOnce && !prevPointIds.has(pt.id);
         pointsList.appendChild(
-          el('li', { class: 'sticky-point-row' }, [
+          el('li', { class: `sticky-point-row ${isNewPoint ? 'anim-point-in' : ''}` }, [
             starBtn,
             el('span', { class: `point-text ${pt.highlighted ? 'highlighted' : ''}`, text: pt.text }),
             removePtBtn,
@@ -502,7 +801,7 @@
         );
       }
 
-      const addPtInput = el('input', { type: 'text', placeholder: '+ point', maxlength: 1000 });
+      const addPtInput = el('input', { type: 'text', placeholder: '+ add a point', maxlength: 1000, 'data-note-input': note.id });
       const addPtForm = el(
         'form',
         {
@@ -519,36 +818,132 @@
         [addPtInput, el('button', { type: 'submit', class: 'btn btn-secondary btn-sm', text: '+' })]
       );
 
-      wall.appendChild(
-        el('article', { class: `sticky-note ${tintClass}` }, [
-          el('div', { class: 'sticky-top' }, [
-            el('div', { class: 'sticky-title-row' }, [
-              note.pinned ? el('span', { class: 'sticky-pin' }) : null,
-              el('h3', { text: note.title, title: note.title }),
-            ]),
-            el('button', {
-              type: 'button',
-              class: 'btn btn-danger btn-sm',
-              style: 'padding:0 4px;font-size:0.7rem;',
-              text: '×',
-              onclick: async () => {
-                try {
-                  await api(`/api/notes/${note.id}`, { method: 'DELETE' });
-                } catch (err) {
-                  showToast(err.message);
-                }
-              },
-            }),
-          ]),
-          pointsList,
-          addPtForm,
-          el('div', { class: 'sticky-footer' }, [
-            authorBadge(note.updatedBy || note.createdBy),
-            el('span', { text: formatRelativeTime(note.updatedAt) }),
-          ]),
-        ])
+      const card = el('article', { class: `sticky-note ${tintClass} ${flippedNotes.has(note.id) ? 'flipped' : ''}` });
+
+      const flipCard = () => {
+        card.classList.remove('anim-enter', 'anim-changed');
+        void card.offsetWidth; // restart the animation
+        card.classList.add('anim-changed');
+        setTimeout(() => {
+          if (flippedNotes.has(note.id)) flippedNotes.delete(note.id);
+          else flippedNotes.add(note.id);
+          card.classList.toggle('flipped', flippedNotes.has(note.id));
+        }, 400);
+      };
+
+      const tools = el('div', { class: 'sticky-tools' }, [
+        el('button', {
+          type: 'button',
+          class: 'sticky-icon-btn',
+          title: note.pinned ? 'Unpin' : 'Pin to top',
+          text: note.pinned ? '📌' : '📍',
+          onclick: async () => {
+            try {
+              await api(`/api/notes/${note.id}`, { method: 'PATCH', body: JSON.stringify({ pinned: !note.pinned }) });
+            } catch (err) {
+              showToast(err.message);
+            }
+          },
+        }),
+        el('button', { type: 'button', class: 'sticky-icon-btn', title: 'Turn the note over', text: '↻', onclick: flipCard }),
+        el('button', {
+          type: 'button',
+          class: 'sticky-icon-btn',
+          title: 'Delete note',
+          text: '×',
+          onclick: async () => {
+            card.classList.add('anim-out');
+            await new Promise((r) => setTimeout(r, 320));
+            try {
+              await api(`/api/notes/${note.id}`, { method: 'DELETE' });
+            } catch (err) {
+              card.classList.remove('anim-out');
+              showToast(err.message);
+            }
+          },
+        }),
+      ]);
+
+      const titleEl = el('h3', { text: note.title, title: 'Double-click to rename' });
+      titleEl.addEventListener('dblclick', async () => {
+        const next = prompt('Rename sticky note', note.title);
+        if (next && next.trim() && next.trim() !== note.title) {
+          try {
+            await api(`/api/notes/${note.id}`, { method: 'PATCH', body: JSON.stringify({ title: next.trim() }) });
+          } catch (err) {
+            showToast(err.message);
+          }
+        }
+      });
+
+      const front = el('div', { class: 'sticky-front' }, [
+        el('div', { class: 'sticky-top' }, [
+          el('div', { class: 'sticky-title-row' }, [note.pinned ? el('span', { class: 'sticky-pin' }) : null, titleEl]),
+          tools,
+        ]),
+        pointsList,
+        addPtForm,
+        el('div', { class: 'sticky-footer' }, [
+          authorBadge(note.updatedBy || note.createdBy),
+          el('span', { text: formatRelativeTime(note.updatedAt) }),
+        ]),
+      ]);
+
+      const colorRow = el(
+        'div',
+        { class: 'sticky-color-row' },
+        ['amber', 'mint', 'sky', 'rose'].map((c) =>
+          el('button', {
+            type: 'button',
+            class: `sticky-color-dot c-${c}`,
+            title: `Make it ${c}`,
+            onclick: async () => {
+              try {
+                await api(`/api/notes/${note.id}`, { method: 'PATCH', body: JSON.stringify({ color: c }) });
+              } catch (err) {
+                showToast(err.message);
+              }
+            },
+          })
+        )
       );
-    }
+
+      const back = el('div', { class: 'sticky-back' }, [
+        el('div', { class: 'sticky-top' }, [
+          el('strong', { text: 'Note details' }),
+          el('div', { class: 'sticky-tools' }, [
+            el('button', { type: 'button', class: 'sticky-icon-btn', title: 'Turn back', text: '↻', onclick: flipCard }),
+          ]),
+        ]),
+        el('dl', {}, [
+          el('dt', { text: 'Title' }), el('dd', { text: note.title }),
+          el('dt', { text: 'Created' }), el('dd', { text: `${getUser(note.createdBy).name} · ${formatRelativeTime(note.createdAt)}` }),
+          el('dt', { text: 'Edited' }), el('dd', { text: `${getUser(note.updatedBy || note.createdBy).name} · ${formatRelativeTime(note.updatedAt)}` }),
+          el('dt', { text: 'Points' }), el('dd', { text: `${(note.points || []).length} (${(note.points || []).filter((p) => p.highlighted).length} starred)` }),
+          el('dt', { text: 'Tags' }),
+          el('dd', {}, (note.tags || []).length ? note.tags.map((t) => el('span', { class: 'sticky-tag', text: t })) : [el('span', { text: '—' })]),
+        ]),
+        colorRow,
+      ]);
+
+      card.append(front, back);
+
+      if (isNew) {
+        card.classList.add('anim-enter');
+        card.style.animationDelay = notesRenderedOnce ? '0ms' : `${Math.min(index, 10) * 60}ms`;
+      } else if (isChanged) {
+        card.classList.add('anim-changed');
+      }
+      card.addEventListener('animationend', () => {
+        card.classList.remove('anim-enter', 'anim-changed');
+        card.style.animationDelay = '';
+      });
+
+      wall.appendChild(card);
+      noteStamps.set(note.id, { updatedAt: note.updatedAt, pointIds: new Set((note.points || []).map((p) => p.id)) });
+      if (focusedNoteId === note.id) addPtInput.focus();
+    });
+    notesRenderedOnce = true;
   }
 
   async function updateNotePoints(noteId, points) {
@@ -636,6 +1031,23 @@
               el('strong', { text: doc.title }),
               el('span', { class: 'muted-text', text: `${formatBytes(doc.size)} · ${getUser(doc.createdBy).name}` }),
             ]),
+            /^(DOCX|PPTX)$/i.test(doc.ext || '')
+              ? el('button', {
+                  type: 'button',
+                  class: 'btn btn-accent btn-sm',
+                  text: 'Edit together',
+                  title: 'Open a shared, editable copy everyone can change',
+                  onclick: async () => {
+                    try {
+                      showToast('Opening for shared editing…');
+                      const { file } = await api('/api/files/from-document', { method: 'POST', body: JSON.stringify({ documentId: doc.id }) });
+                      CG.emit('open-file', file.id);
+                    } catch (err) {
+                      showToast(err.message);
+                    }
+                  },
+                })
+              : null,
             el('a', { href: doc.url, target: '_blank', rel: 'noopener', class: 'btn btn-ghost btn-sm', text: 'Open' }),
             el('button', {
               type: 'button',
@@ -737,12 +1149,35 @@
       cb.checked = Boolean(todo.done);
 
       const assigneeName = todo.assigneeId ? getUser(todo.assigneeId).name : '';
+      const sub = todo.submission;
+      const isOwner = me.workspaces.find((w) => w.id === activeWorkspaceId)?.role === 'owner';
+      const canReview = sub && sub.status === 'submitted' && (isOwner || (todo.createdBy === activeUserId && sub.by !== activeUserId));
+      const subLabel = sub ? { submitted: '⏳ In review', approved: '✅ Approved', changes: '↩ Changes asked' }[sub.status] : '';
       list.appendChild(
-        el('li', { class: `todo-row ${todo.done ? 'done' : ''}` }, [
-          el('div', { class: 'todo-left' }, [cb, el('span', { class: 'todo-title', text: todo.title })]),
+        el('li', { class: `todo-row ${todo.done ? 'done' : ''} ${sub ? 'has-submission' : ''}` }, [
+          el('div', { class: 'todo-left' }, [
+            cb,
+            el('div', { class: 'todo-text-stack' }, [
+              el('span', { class: 'todo-title', text: todo.title }),
+              sub
+                ? el('button', {
+                    type: 'button',
+                    class: `submission-pill sub-${sub.status}`,
+                    title: 'See what was submitted',
+                    text: `${subLabel} · ${getUser(sub.by).name}`,
+                    onclick: () => openSubmissionModal(todo, 'view'),
+                  })
+                : null,
+            ]),
+          ]),
           el('div', { class: 'btn-row' }, [
             el('span', { class: `priority-badge priority-${todo.priority}`, text: todo.priority }),
-            assigneeName ? el('span', { class: 'muted-text', text: assigneeName }) : null,
+            assigneeName ? el('span', { class: `muted-text ${getUser(todo.assigneeId).isAgent ? 'agent-name' : ''}`, text: assigneeName }) : null,
+            canReview
+              ? el('button', { type: 'button', class: 'btn btn-accent btn-sm', text: 'Review', onclick: () => openSubmissionModal(todo, 'review') })
+              : !todo.done && (!sub || sub.status === 'changes')
+                ? el('button', { type: 'button', class: 'btn btn-secondary btn-sm', text: 'Submit', title: 'Submit your completed work for review', onclick: () => openSubmissionModal(todo, 'submit') })
+                : null,
             el('button', {
               type: 'button',
               class: 'btn btn-danger btn-sm',
@@ -1190,47 +1625,105 @@
   }
 
   // RIGHT: SCHEDULE
+  let calMonth = (() => {
+    const d = new Date();
+    return new Date(d.getFullYear(), d.getMonth(), 1);
+  })();
+
+  function isoDate(d) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function selectCalendarDate(iso) {
+    selectedDate = iso;
+    $('#sch-date').value = iso;
+    const [y, m] = iso.split('-').map(Number);
+    calMonth = new Date(y, m - 1, 1);
+    renderSchedule();
+    renderCenterHero();
+  }
+
+  function renderScheduleItem(item) {
+    const [hhRaw, mm] = String(item.time || '10:00').split(':');
+    const hh = Number(hhRaw);
+    const ampm = hh >= 12 ? 'PM' : 'AM';
+    return el('div', { class: 'schedule-item anim-pop' }, [
+      el('div', { class: 'schedule-time-badge' }, [
+        el('small', { text: ampm }),
+        el('strong', { text: `${String(hh).padStart(2, '0')}:${mm || '00'}` }),
+      ]),
+      el('div', { class: 'schedule-body' }, [
+        el('strong', { text: item.title }),
+        el('span', { text: `${item.date}${item.subtitle ? ' · ' + item.subtitle : ''}` }),
+      ]),
+      el('button', {
+        type: 'button',
+        class: 'orange-circle-btn',
+        text: '×',
+        title: 'Remove',
+        onclick: async () => {
+          try {
+            await api(`/api/schedule/${item.id}`, { method: 'DELETE' });
+          } catch (err) {
+            showToast(err.message);
+          }
+        },
+      }),
+    ]);
+  }
+
   function renderSchedule() {
     const items = (state.schedule || [])
       .filter((s) => s.projectId === activeProjectId)
       .sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.time || '').localeCompare(b.time || ''));
 
     $('#schedule-subtitle').textContent = `${items.length} Session${items.length === 1 ? '' : 's'}`;
-    const list = $('#schedule-list');
-    list.innerHTML = '';
-    if (items.length === 0) {
-      list.appendChild(el('div', { class: 'empty-state', text: 'No sessions scheduled.' }));
-      return;
+
+    // Month grid
+    const byDate = new Map();
+    for (const it of items) byDate.set(it.date, (byDate.get(it.date) || 0) + 1);
+    $('#cal-month-label').textContent = calMonth.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+    const grid = $('#cal-grid');
+    grid.innerHTML = '';
+    for (const dow of ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']) grid.appendChild(el('div', { class: 'cal-dow', text: dow }));
+    const first = new Date(calMonth);
+    const lead = (first.getDay() + 6) % 7;
+    const cursor = new Date(first);
+    cursor.setDate(1 - lead);
+    const todayIso = isoDate(new Date());
+    for (let i = 0; i < 42; i++) {
+      const iso = isoDate(cursor);
+      const count = byDate.get(iso) || 0;
+      const classes = ['cal-day'];
+      if (cursor.getMonth() !== calMonth.getMonth()) classes.push('other-month');
+      if (iso === todayIso) classes.push('today');
+      if (iso === selectedDate) classes.push('selected');
+      grid.appendChild(
+        el(
+          'button',
+          { type: 'button', class: classes.join(' '), title: count ? `${count} session(s)` : iso, onclick: () => selectCalendarDate(iso) },
+          [el('span', { text: String(cursor.getDate()) }), el('span', { class: 'cal-dots' }, Array.from({ length: Math.min(count, 3) }, () => el('i')))]
+        )
+      );
+      cursor.setDate(cursor.getDate() + 1);
+      if (i >= 34 && cursor.getMonth() !== calMonth.getMonth() && cursor.getDay() === 1) break;
     }
 
-    for (const item of items) {
-      const [hhRaw, mm] = String(item.time || '10:00').split(':');
-      const hh = Number(hhRaw);
-      const ampm = hh >= 12 ? 'PM' : 'AM';
-      list.appendChild(
-        el('div', { class: 'schedule-item' }, [
-          el('div', { class: 'schedule-time-badge' }, [
-            el('small', { text: ampm }),
-            el('strong', { text: `${String(hh).padStart(2, '0')}:${mm || '00'}` }),
-          ]),
-          el('div', { class: 'schedule-body' }, [
-            el('strong', { text: item.title }),
-            el('span', { text: `${item.date}${item.subtitle ? ' · ' + item.subtitle : ''}` }),
-          ]),
-          el('button', {
-            type: 'button',
-            class: 'orange-circle-btn',
-            text: '×',
-            onclick: async () => {
-              try {
-                await api(`/api/schedule/${item.id}`, { method: 'DELETE' });
-              } catch (err) {
-                showToast(err.message);
-              }
-            },
-          }),
-        ])
-      );
+    // Selected day + upcoming
+    const sel = new Date(`${selectedDate}T00:00:00`);
+    $('#cal-day-label').textContent = sel.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
+    const list = $('#schedule-list');
+    list.innerHTML = '';
+    const dayItems = items.filter((i) => i.date === selectedDate);
+    if (dayItems.length === 0) {
+      list.appendChild(el('div', { class: 'empty-state', text: 'Nothing on this day. Use “+ Session” to add one.' }));
+    } else {
+      dayItems.forEach((it) => list.appendChild(renderScheduleItem(it)));
+    }
+    const upcoming = items.filter((i) => i.date > selectedDate).slice(0, 5);
+    if (upcoming.length) {
+      list.appendChild(el('div', { class: 'cal-day-label', text: 'Coming up' }));
+      upcoming.forEach((it) => list.appendChild(renderScheduleItem(it)));
     }
   }
 
@@ -1262,7 +1755,7 @@
     scopeBtn.textContent = accountsProjectOnly ? 'This Project' : 'All Projects';
     scopeBtn.classList.toggle('active', accountsProjectOnly);
 
-    const csvParams = new URLSearchParams({ bookId: activeBook.id });
+    const csvParams = new URLSearchParams({ bookId: activeBook.id, workspaceId: activeWorkspaceId });
     if (accountsProjectOnly) csvParams.set('projectId', activeProjectId);
     $('#accounts-export-link').href = `/api/accounts/export.csv?${csvParams.toString()}`;
 
@@ -1425,13 +1918,15 @@
     renderCenterHero();
     renderAccountBook();
     renderSchedule();
+    renderWorkflow();
+    CG.emit('render');
   }
 
   // =====================================================
   // USER-REARRANGEABLE WORKSPACE (GRID DRAG + FREE DRAG/RESIZE)
   // =====================================================
   function saveLayout() {
-    localStorage.setItem('cg_layout_v3', JSON.stringify(layoutState));
+    localStorage.setItem('cg_layout_v5', JSON.stringify(layoutState));
   }
 
   function applyLayout() {
@@ -1706,7 +2201,7 @@
             'X-File-Name': encodeURIComponent(file.name),
             'X-Title': encodeURIComponent(titleInput || file.name),
             'X-Project-Id': activeProjectId,
-            ...(activeUserId ? { 'X-User-Id': activeUserId } : {}),
+            ...uploadHeaders(),
           },
           body: file,
         });
@@ -1733,7 +2228,7 @@
           'X-File-Name': encodeURIComponent(file.name),
           'X-Title': encodeURIComponent(title),
           'X-Project-Id': activeProjectId,
-          ...(activeUserId ? { 'X-User-Id': activeUserId } : {}),
+          ...uploadHeaders(),
         },
         body: file,
       });
@@ -1745,6 +2240,610 @@
     } catch (err) {
       showToast(err.message);
     }
+  }
+
+  // =====================================================
+  // SUBMIT COMPLETED WORK & REVIEW
+  // =====================================================
+  let submissionTodoId = '';
+  function openSubmissionModal(todo, mode) {
+    submissionTodoId = todo.id;
+    const modal = $('#submission-modal');
+    const sub = todo.submission;
+    $('#submission-title').textContent = mode === 'submit' ? `Submit work: ${todo.title}` : mode === 'review' ? `Review: ${todo.title}` : todo.title;
+    $('#submission-submit-area').classList.toggle('hidden', mode !== 'submit');
+    $('#submission-view-area').classList.toggle('hidden', mode === 'submit' || !sub);
+    $('#submission-review-area').classList.toggle('hidden', mode !== 'review');
+    if (mode === 'submit') {
+      $('#submission-note').value = '';
+      $('#submission-link').value = '';
+      const sel = $('#submission-attach');
+      sel.innerHTML = '';
+      sel.appendChild(el('option', { value: '', text: 'No attachment' }));
+      const files = (state.files || []).filter((f) => f.projectId === todo.projectId || true);
+      if (files.length) {
+        const g = el('optgroup', { label: 'Shared docs & slides' });
+        files.forEach((f) => g.appendChild(el('option', { value: `file:${f.id}`, text: `${f.kind === 'deck' ? '📊' : '📝'} ${f.title}` })));
+        sel.appendChild(g);
+      }
+      if ((state.documents || []).length) {
+        const g = el('optgroup', { label: 'Uploaded files' });
+        state.documents.forEach((d) => g.appendChild(el('option', { value: `doc:${d.id}`, text: `📄 ${d.title}` })));
+        sel.appendChild(g);
+      }
+    }
+    if (sub) {
+      const box = $('#submission-view-area');
+      box.innerHTML = '';
+      const file = sub.fileId ? (state.files || []).find((f) => f.id === sub.fileId) : null;
+      const doc = sub.documentId ? (state.documents || []).find((d) => d.id === sub.documentId) : null;
+      box.append(
+        el('div', { class: 'submission-meta' }, [
+          authorBadge(sub.by),
+          el('span', { class: 'muted-text', text: `submitted ${formatRelativeTime(sub.submittedAt)}` }),
+          el('span', { class: `submission-pill sub-${sub.status}`, text: { submitted: 'In review', approved: 'Approved', changes: 'Changes asked' }[sub.status] }),
+        ]),
+        sub.note ? el('p', { class: 'submission-note', text: sub.note }) : null,
+        file ? el('button', { type: 'button', class: 'btn btn-secondary btn-sm', text: `Open ${file.title}`, onclick: () => { modal.close(); CG.emit('open-file', file.id); } }) : null,
+        doc ? el('a', { class: 'btn btn-secondary btn-sm', href: doc.url, target: '_blank', rel: 'noopener', text: `Open ${doc.title}` }) : null,
+        sub.linkUrl ? el('a', { class: 'btn btn-secondary btn-sm', href: sub.linkUrl, target: '_blank', rel: 'noopener noreferrer', text: 'Open link' }) : null,
+        sub.reviewedBy ? el('p', { class: 'muted-text', text: `${getUser(sub.reviewedBy).name}: ${sub.reviewComment || (sub.status === 'approved' ? 'Approved' : 'Please make changes')}` }) : null
+      );
+    }
+    $('#submission-review-comment').value = '';
+    if (!modal.open) modal.showModal();
+  }
+
+  function bindSubmissionEvents() {
+    $('#close-submission-modal').addEventListener('click', () => $('#submission-modal').close());
+    $('#submission-send-btn').addEventListener('click', async () => {
+      const attach = $('#submission-attach').value;
+      const body = {
+        note: $('#submission-note').value.trim(),
+        linkUrl: $('#submission-link').value.trim(),
+        fileId: attach.startsWith('file:') ? attach.slice(5) : '',
+        documentId: attach.startsWith('doc:') ? attach.slice(4) : '',
+      };
+      try {
+        await api(`/api/todos/${submissionTodoId}/submit`, { method: 'POST', body: JSON.stringify(body) });
+        $('#submission-modal').close();
+        showToast('Submitted for review');
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+    for (const [btnId, decision] of [['#submission-approve-btn', 'approved'], ['#submission-changes-btn', 'changes']]) {
+      $(btnId).addEventListener('click', async () => {
+        try {
+          await api(`/api/todos/${submissionTodoId}/review`, {
+            method: 'POST',
+            body: JSON.stringify({ decision, comment: $('#submission-review-comment').value.trim() }),
+          });
+          $('#submission-modal').close();
+          showToast(decision === 'approved' ? 'Approved — task marked done' : 'Sent back for changes');
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    }
+  }
+
+  // =====================================================
+  // SHARED HUB for the feature modules (office.js, meeting.js, team.js)
+  // =====================================================
+  const hubHandlers = new Map();
+  const CG = (window.CG = {
+    api,
+    el,
+    $,
+    $$,
+    showToast,
+    uploadHeaders,
+    clientId,
+    getUser,
+    authorBadge,
+    formatRelativeTime,
+    getActiveProject,
+    get state() { return state; },
+    get activeUserId() { return activeUserId; },
+    get activeProjectId() { return activeProjectId; },
+    get activeWorkspaceId() { return activeWorkspaceId; },
+    get isOwner() { return me.workspaces.find((w) => w.id === activeWorkspaceId)?.role === 'owner'; },
+    on(name, fn) {
+      if (!hubHandlers.has(name)) hubHandlers.set(name, new Set());
+      hubHandlers.get(name).add(fn);
+    },
+    emit(name, payload) {
+      for (const fn of hubHandlers.get(name) || []) {
+        try { fn(payload); } catch (err) { console.error(err); }
+      }
+    },
+  });
+  const FORWARDED_EVENTS = ['file_update', 'file_presence', 'meeting', 'rtc'];
+
+  // =====================================================
+  // WORKFLOW DESIGNER (per project, synced live)
+  // =====================================================
+  let wfDraft = { nodes: [], edges: [] };
+  let wfProjectId = '';
+  let wfSelectedId = '';
+  let wfLinkMode = false;
+  let wfLinkFrom = '';
+  let wfDirty = false;
+  let wfDragging = false;
+  let wfSaveTimer = null;
+  const WF_LABELS = { start: 'Start', task: 'New task', decision: 'Decision?', review: 'Review', end: 'Done' };
+
+  function wfSetStatus(text) {
+    $('#wf-status-label').textContent = text;
+  }
+
+  function wfScheduleSave() {
+    wfDirty = true;
+    wfSetStatus('Saving…');
+    clearTimeout(wfSaveTimer);
+    wfSaveTimer = setTimeout(async () => {
+      try {
+        await api('/api/workflows', { method: 'PUT', body: JSON.stringify({ projectId: wfProjectId, ...wfDraft }) });
+        wfDirty = false;
+        wfSetStatus('Saved');
+      } catch (err) {
+        wfSetStatus('Not saved');
+        showToast(err.message);
+      }
+    }, 500);
+  }
+
+  function renderWorkflow() {
+    if (!$('#wf-canvas')) return;
+    const remote = (state.workflows || {})[activeProjectId];
+    if (wfProjectId !== activeProjectId || (!wfDirty && !wfDragging)) {
+      if (wfProjectId !== activeProjectId) {
+        wfSelectedId = '';
+        wfLinkFrom = '';
+      }
+      wfProjectId = activeProjectId;
+      wfDraft = remote ? structuredClone({ nodes: remote.nodes || [], edges: remote.edges || [] }) : { nodes: [], edges: [] };
+    }
+    drawWorkflow();
+  }
+
+  function drawWorkflow() {
+    const nodesWrap = $('#wf-nodes');
+    const existing = new Map($$('#wf-nodes .wf-node').map((n) => [n.dataset.id, n]));
+    const keep = new Set();
+    for (const node of wfDraft.nodes) {
+      keep.add(node.id);
+      let elNode = existing.get(node.id);
+      if (!elNode) {
+        elNode = el('div', { class: 'wf-node', 'data-id': node.id });
+        attachWorkflowNodeEvents(elNode);
+        nodesWrap.appendChild(elNode);
+      }
+      elNode.className = `wf-node k-${node.kind} s-${node.status || 'todo'} ${node.id === wfSelectedId ? 'selected' : ''} ${node.id === wfLinkFrom ? 'link-source' : ''}`;
+      elNode.style.left = `${node.x}px`;
+      elNode.style.top = `${node.y}px`;
+      elNode.innerHTML = '';
+      elNode.appendChild(document.createTextNode(node.label || WF_LABELS[node.kind]));
+      const who = node.assigneeId ? getUser(node.assigneeId).name : '';
+      const statusText = { todo: '', doing: 'in progress', done: 'done' }[node.status || 'todo'];
+      const sub = [who, statusText].filter(Boolean).join(' · ');
+      if (sub) elNode.appendChild(el('small', { text: sub }));
+    }
+    for (const [id, n] of existing) if (!keep.has(id)) n.remove();
+
+    // Edges
+    const svg = $('#wf-edges');
+    svg.querySelectorAll('path').forEach((p) => { if (!p.closest('marker')) p.remove(); });
+    let maxX = 0;
+    let maxY = 0;
+    const centerOf = (id) => {
+      const nEl = nodesWrap.querySelector(`[data-id="${CSS.escape(id)}"]`);
+      if (!nEl) return null;
+      return { x: nEl.offsetLeft, y: nEl.offsetTop, w: nEl.offsetWidth, h: nEl.offsetHeight };
+    };
+    for (const node of wfDraft.nodes) {
+      const b = centerOf(node.id);
+      if (b) { maxX = Math.max(maxX, b.x + b.w); maxY = Math.max(maxY, b.y + b.h); }
+    }
+    for (const edge of wfDraft.edges) {
+      const a = centerOf(edge.from);
+      const b = centerOf(edge.to);
+      if (!a || !b) continue;
+      const ax = a.x + a.w / 2, ay = a.y + a.h / 2, bx = b.x + b.w / 2, by = b.y + b.h / 2;
+      // Clip the end point to the target box edge so the arrow is visible
+      const dx = bx - ax, dy = by - ay;
+      const tx = dx === 0 ? Infinity : (b.w / 2 + 4) / Math.abs(dx);
+      const ty = dy === 0 ? Infinity : (b.h / 2 + 4) / Math.abs(dy);
+      const t = Math.min(tx, ty, 1);
+      const ex = bx - dx * t, ey = by - dy * t;
+      const mx = (ax + ex) / 2;
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', `M${ax},${ay} C${mx},${ay} ${mx},${ey} ${ex},${ey}`);
+      path.setAttribute('marker-end', 'url(#wf-arrowhead)');
+      svg.appendChild(path);
+    }
+    svg.style.width = `${Math.max(maxX + 40, $('#wf-canvas').clientWidth)}px`;
+    svg.style.height = `${Math.max(maxY + 40, $('#wf-canvas').clientHeight)}px`;
+    $('#wf-hint').classList.toggle('hidden', wfDraft.nodes.length > 0);
+
+    // Inspector
+    const sel = wfDraft.nodes.find((n) => n.id === wfSelectedId);
+    $('#wf-inspector').classList.toggle('hidden', !sel);
+    if (sel) {
+      const assigneeSel = $('#wf-node-assignee');
+      assigneeSel.innerHTML = '';
+      assigneeSel.appendChild(el('option', { value: '', text: 'Unassigned' }));
+      for (const u of state.users) assigneeSel.appendChild(el('option', { value: u.id, text: u.name }));
+      assigneeSel.value = sel.assigneeId || '';
+      if (document.activeElement !== $('#wf-node-label')) $('#wf-node-label').value = sel.label || '';
+      $('#wf-node-status').value = sel.status || 'todo';
+    }
+  }
+
+  function attachWorkflowNodeEvents(nodeEl) {
+    let start = null;
+    nodeEl.addEventListener('pointerdown', (e) => {
+      const id = nodeEl.dataset.id;
+      if (wfLinkMode) {
+        if (!wfLinkFrom) {
+          wfLinkFrom = id;
+        } else if (wfLinkFrom !== id) {
+          const exists = wfDraft.edges.some((ed) => ed.from === wfLinkFrom && ed.to === id);
+          if (!exists) wfDraft.edges.push({ from: wfLinkFrom, to: id });
+          wfLinkFrom = '';
+          wfScheduleSave();
+        }
+        drawWorkflow();
+        return;
+      }
+      wfSelectedId = id;
+      const node = wfDraft.nodes.find((n) => n.id === id);
+      if (!node) return;
+      start = { px: e.clientX, py: e.clientY, x: node.x, y: node.y, moved: false };
+      wfDragging = true;
+      nodeEl.setPointerCapture(e.pointerId);
+      drawWorkflow();
+    });
+    nodeEl.addEventListener('pointermove', (e) => {
+      if (!start) return;
+      const node = wfDraft.nodes.find((n) => n.id === nodeEl.dataset.id);
+      if (!node) return;
+      const dx = e.clientX - start.px;
+      const dy = e.clientY - start.py;
+      if (Math.abs(dx) + Math.abs(dy) > 2) start.moved = true;
+      node.x = Math.max(0, Math.round(start.x + dx));
+      node.y = Math.max(0, Math.round(start.y + dy));
+      drawWorkflow();
+    });
+    const end = () => {
+      if (start?.moved) wfScheduleSave();
+      start = null;
+      wfDragging = false;
+    };
+    nodeEl.addEventListener('pointerup', end);
+    nodeEl.addEventListener('pointercancel', end);
+    nodeEl.addEventListener('dblclick', () => {
+      const node = wfDraft.nodes.find((n) => n.id === nodeEl.dataset.id);
+      if (!node) return;
+      const next = prompt('Step name', node.label || '');
+      if (next !== null) {
+        node.label = next.trim().slice(0, 80);
+        wfScheduleSave();
+        drawWorkflow();
+      }
+    });
+  }
+
+  function bindWorkflowEvents() {
+    $$('[data-wf-add]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const kind = btn.dataset.wfAdd;
+        const canvas = $('#wf-canvas');
+        const count = wfDraft.nodes.length;
+        const node = {
+          id: 'wfn_' + Math.random().toString(36).slice(2, 10),
+          kind,
+          label: WF_LABELS[kind],
+          assigneeId: '',
+          status: 'todo',
+          x: canvas.scrollLeft + 20 + (count % 4) * 160,
+          y: canvas.scrollTop + 20 + Math.floor(count / 4) * 80,
+        };
+        wfDraft.nodes.push(node);
+        // Auto-link from the selected step so building a flow is quick
+        if (wfSelectedId && wfDraft.nodes.some((n) => n.id === wfSelectedId)) {
+          wfDraft.edges.push({ from: wfSelectedId, to: node.id });
+        }
+        wfSelectedId = node.id;
+        wfScheduleSave();
+        drawWorkflow();
+      });
+    });
+    $('#wf-connect-btn').addEventListener('click', () => {
+      wfLinkMode = !wfLinkMode;
+      wfLinkFrom = '';
+      $('#wf-connect-btn').classList.toggle('active', wfLinkMode);
+      showToast(wfLinkMode ? 'Link mode: click a step, then the step it leads to' : 'Link mode off');
+      drawWorkflow();
+    });
+    $('#wf-delete-btn').addEventListener('click', () => {
+      if (!wfSelectedId) {
+        showToast('Select a step first');
+        return;
+      }
+      wfDraft.nodes = wfDraft.nodes.filter((n) => n.id !== wfSelectedId);
+      wfDraft.edges = wfDraft.edges.filter((e) => e.from !== wfSelectedId && e.to !== wfSelectedId);
+      wfSelectedId = '';
+      wfScheduleSave();
+      drawWorkflow();
+    });
+    $('#wf-canvas').addEventListener('pointerdown', (e) => {
+      if (e.target.closest('.wf-node')) return;
+      wfSelectedId = '';
+      wfLinkFrom = '';
+      drawWorkflow();
+    });
+    const updateSel = (field, value) => {
+      const node = wfDraft.nodes.find((n) => n.id === wfSelectedId);
+      if (!node) return;
+      node[field] = value;
+      wfScheduleSave();
+      drawWorkflow();
+    };
+    $('#wf-node-label').addEventListener('input', (e) => updateSel('label', e.target.value.slice(0, 80)));
+    $('#wf-node-assignee').addEventListener('change', (e) => updateSel('assigneeId', e.target.value));
+    $('#wf-node-status').addEventListener('change', (e) => updateSel('status', e.target.value));
+  }
+
+  // =====================================================
+  // THEMES
+  // =====================================================
+  const DARK_THEMES = new Set(['dark', 'forest']);
+  function applyTheme(name) {
+    const theme = ['light', 'dark', 'ocean', 'forest', 'sunset', 'lavender'].includes(name) ? name : 'light';
+    document.documentElement.setAttribute('data-theme', DARK_THEMES.has(theme) ? 'dark' : 'light');
+    document.documentElement.setAttribute('data-palette', theme);
+    localStorage.setItem('cg_theme', theme);
+    $$('.theme-swatch').forEach((b) => b.classList.toggle('active', b.dataset.themeName === theme));
+    if (typeof renderWhiteboard === 'function' && state.projects.length) renderWhiteboard();
+  }
+
+  // =====================================================
+  // MUSIC PLAYER (built-in ambient sounds + your own files/URLs)
+  // =====================================================
+  const music = {
+    tracks: [
+      { title: 'Focus Ambient', sub: 'Built-in generated sound', kind: 'ambient', preset: 'focus' },
+      { title: 'Soft Rain', sub: 'Built-in generated sound', kind: 'ambient', preset: 'rain' },
+      ...(() => {
+        try {
+          return JSON.parse(localStorage.getItem('cg_music_urls') || '[]').map((u) => ({ title: u.title, sub: 'Stream / URL', kind: 'audio', src: u.src, saved: true }));
+        } catch {
+          return [];
+        }
+      })(),
+    ],
+    index: 0,
+    playing: false,
+    ctx: null,
+    nodes: [],
+    gain: null,
+  };
+
+  function stopAmbient() {
+    for (const n of music.nodes) {
+      try { n.stop?.(); } catch {}
+      try { n.disconnect(); } catch {}
+    }
+    music.nodes = [];
+  }
+
+  function startAmbient(preset) {
+    if (!music.ctx) {
+      music.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      music.gain = music.ctx.createGain();
+      music.gain.connect(music.ctx.destination);
+    }
+    music.ctx.resume();
+    music.gain.gain.value = Number($('#music-volume').value) * 0.5;
+    const ctx = music.ctx;
+    if (preset === 'rain') {
+      const len = ctx.sampleRate * 2;
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      let last = 0;
+      for (let i = 0; i < len; i++) {
+        const white = Math.random() * 2 - 1;
+        last = (last + 0.02 * white) / 1.02;
+        data[i] = last * 3.2 + white * 0.04;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 1400;
+      src.connect(filter).connect(music.gain);
+      src.start();
+      music.nodes.push(src, filter);
+    } else {
+      // Slow evolving chord: A minor 9 voicing with gentle LFO
+      const freqs = [110, 164.81, 220, 261.63, 329.63, 493.88];
+      for (const [i, f] of freqs.entries()) {
+        const osc = ctx.createOscillator();
+        osc.type = i % 2 ? 'sine' : 'triangle';
+        osc.frequency.value = f;
+        const g = ctx.createGain();
+        g.gain.value = 0.08 / (i + 1);
+        const lfo = ctx.createOscillator();
+        lfo.frequency.value = 0.05 + i * 0.03;
+        const lfoGain = ctx.createGain();
+        lfoGain.gain.value = 0.04 / (i + 1);
+        lfo.connect(lfoGain).connect(g.gain);
+        osc.connect(g).connect(music.gain);
+        osc.start();
+        lfo.start();
+        music.nodes.push(osc, g, lfo, lfoGain);
+      }
+    }
+  }
+
+  function renderMusic() {
+    const t = music.tracks[music.index];
+    $('#music-title').textContent = t ? t.title : 'No track';
+    $('#music-sub').textContent = t ? t.sub : '';
+    $('#music-play-btn').textContent = music.playing ? '⏸' : '▶';
+    $('#music-disc').classList.toggle('spinning', music.playing);
+    const list = $('#music-playlist');
+    list.innerHTML = '';
+    music.tracks.forEach((tr, i) => {
+      list.appendChild(
+        el('li', { class: i === music.index ? 'active' : '', onclick: () => playTrack(i) }, [
+          el('span', { text: `${tr.kind === 'ambient' ? '🌙' : '🎵'} ${tr.title}` }),
+          tr.kind === 'ambient'
+            ? null
+            : el('button', {
+                type: 'button',
+                class: 'btn btn-ghost btn-sm',
+                text: '×',
+                title: 'Remove from playlist',
+                onclick: (e) => {
+                  e.stopPropagation();
+                  if (i === music.index) pauseMusic();
+                  music.tracks.splice(i, 1);
+                  if (music.index >= music.tracks.length) music.index = 0;
+                  saveMusicUrls();
+                  renderMusic();
+                },
+              }),
+        ])
+      );
+    });
+  }
+
+  function saveMusicUrls() {
+    localStorage.setItem('cg_music_urls', JSON.stringify(music.tracks.filter((t) => t.saved).map((t) => ({ title: t.title, src: t.src }))));
+  }
+
+  function pauseMusic() {
+    stopAmbient();
+    $('#music-audio').pause();
+    music.playing = false;
+    renderMusic();
+  }
+
+  async function playTrack(i) {
+    stopAmbient();
+    const audio = $('#music-audio');
+    audio.pause();
+    music.index = (i + music.tracks.length) % music.tracks.length;
+    const t = music.tracks[music.index];
+    if (!t) return;
+    try {
+      if (t.kind === 'ambient') {
+        startAmbient(t.preset);
+      } else {
+        audio.src = t.src;
+        audio.volume = Number($('#music-volume').value);
+        await audio.play();
+      }
+      music.playing = true;
+    } catch {
+      music.playing = false;
+      showToast(`Could not play "${t.title}"`);
+    }
+    renderMusic();
+  }
+
+  function bindMusicEvents() {
+    $('#music-toggle-btn').addEventListener('click', () => {
+      $('#music-player').classList.toggle('hidden');
+      $('#profile-popover').classList.add('hidden');
+      renderMusic();
+    });
+    $('#music-close-btn').addEventListener('click', () => $('#music-player').classList.add('hidden'));
+    $('#music-play-btn').addEventListener('click', () => (music.playing ? pauseMusic() : playTrack(music.index)));
+    $('#music-next-btn').addEventListener('click', () => playTrack(music.index + 1));
+    $('#music-prev-btn').addEventListener('click', () => playTrack(music.index - 1));
+    $('#music-volume').addEventListener('input', (e) => {
+      const v = Number(e.target.value);
+      $('#music-audio').volume = v;
+      if (music.gain) music.gain.gain.value = v * 0.5;
+    });
+    $('#music-audio').addEventListener('ended', () => playTrack(music.index + 1));
+    $('#music-add-file-btn').addEventListener('click', () => $('#music-file-input').click());
+    $('#music-file-input').addEventListener('change', (e) => {
+      for (const f of Array.from(e.target.files || [])) {
+        music.tracks.push({ title: f.name.replace(/\.[^.]+$/, ''), sub: 'Your file (this session)', kind: 'audio', src: URL.createObjectURL(f) });
+      }
+      e.target.value = '';
+      renderMusic();
+    });
+    $('#music-url-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const src = $('#music-url-input').value.trim();
+      if (!/^https?:\/\//i.test(src)) return;
+      const title = decodeURIComponent(src.split('/').pop().split('?')[0] || 'Stream').replace(/\.[^.]+$/, '') || 'Stream';
+      music.tracks.push({ title, sub: 'Stream / URL', kind: 'audio', src, saved: true });
+      saveMusicUrls();
+      $('#music-url-input').value = '';
+      renderMusic();
+    });
+  }
+
+  // =====================================================
+  // DRAG & DROP FILES ANYWHERE (images, Word, PowerPoint, PDF...)
+  // =====================================================
+  function bindGlobalDrop() {
+    const overlay = $('#drop-overlay');
+    let depth = 0;
+    const hasFiles = (e) => Array.from(e.dataTransfer?.types || []).includes('Files');
+    window.addEventListener('dragenter', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth += 1;
+      overlay.classList.remove('hidden');
+    });
+    window.addEventListener('dragover', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+    });
+    window.addEventListener('dragleave', (e) => {
+      if (!hasFiles(e)) return;
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) overlay.classList.add('hidden');
+    });
+    window.addEventListener('drop', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth = 0;
+      overlay.classList.add('hidden');
+      const files = Array.from(e.dataTransfer.files || []);
+      if (!files.length) return;
+      const images = files.filter((f) => /^image\//.test(f.type));
+      const videos = files.filter((f) => /^video\//.test(f.type));
+      const audio = files.filter((f) => /^audio\//.test(f.type));
+      const docs = files.filter((f) => !images.includes(f) && !videos.includes(f) && !audio.includes(f));
+      if (images.length) {
+        setActivePool('images');
+        uploadImageFiles(images);
+      }
+      if (docs.length) {
+        if (!images.length) setActivePool('documents');
+        uploadDocumentFiles(docs);
+      }
+      for (const v of videos) uploadReelFile(v);
+      if (audio.length) {
+        for (const f of audio) {
+          music.tracks.push({ title: f.name.replace(/\.[^.]+$/, ''), sub: 'Your file (this session)', kind: 'audio', src: URL.createObjectURL(f) });
+        }
+        $('#music-player').classList.remove('hidden');
+        renderMusic();
+        showToast(`Added ${audio.length} song(s) to the music player`);
+      }
+    });
   }
 
   function bindEvents() {
@@ -1761,7 +2860,6 @@
       }
     });
 
-    $('#active-user-select').addEventListener('change', (e) => switchActiveUser(e.target.value));
 
     // Layout Controls
     $('#toggle-free-layout-btn').addEventListener('click', () => {
@@ -1779,46 +2877,16 @@
       showToast('Workspace layout reset');
     });
 
-    // Theme
-    const savedTheme = localStorage.getItem('cg_theme') || 'light';
-    document.documentElement.setAttribute('data-theme', savedTheme);
-    $('#theme-toggle-btn').addEventListener('click', () => {
-      const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-      document.documentElement.setAttribute('data-theme', next);
-      localStorage.setItem('cg_theme', next);
-    });
+    // Themes
+    applyTheme(localStorage.getItem('cg_theme') || 'light');
+    $$('.theme-swatch').forEach((btn) => btn.addEventListener('click', () => applyTheme(btn.dataset.themeName)));
+    bindWorkflowEvents();
+    bindMusicEvents();
+    bindGlobalDrop();
 
     // Pool Icon Tabs
     $$('.pool-icon-btn').forEach((btn) => {
       btn.addEventListener('click', () => setActivePool(btn.dataset.pool));
-    });
-
-    // Add Member modal
-    $('#add-user-btn').addEventListener('click', () => {
-      popover.classList.add('hidden');
-      $('#member-modal').showModal();
-    });
-    $('#close-member-modal').addEventListener('click', () => $('#member-modal').close());
-    $('#member-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      try {
-        const { user } = await api('/api/users', {
-          method: 'POST',
-          body: JSON.stringify({
-            name: $('#member-name').value.trim(),
-            role: $('#member-role').value.trim(),
-            color: $('#member-color').value,
-          }),
-        });
-        activeUserId = user.id;
-        localStorage.setItem('cg_user_id', activeUserId);
-        $('#member-form').reset();
-        $('#member-modal').close();
-        connectEvents();
-        showToast(`Welcome, ${user.name}!`);
-      } catch (err) {
-        showToast(err.message);
-      }
     });
 
     // Add / Delete Book modal
@@ -2238,8 +3306,11 @@
       });
     });
 
-    // Schedule
+    // Calendar
     $('#sch-date').value = selectedDate;
+    $('#cal-prev-btn').addEventListener('click', () => { calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() - 1, 1); renderSchedule(); });
+    $('#cal-next-btn').addEventListener('click', () => { calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + 1, 1); renderSchedule(); });
+    $('#cal-today-btn').addEventListener('click', () => selectCalendarDate(isoDate(new Date())));
     $('#toggle-schedule-form-btn').addEventListener('click', () => {
       $('#schedule-form').classList.toggle('hidden');
       if (!$('#schedule-form').classList.contains('hidden')) $('#sch-title').focus();
@@ -2319,6 +3390,10 @@
   setupWorkspaceRearrange();
   applyLayout();
   bindEvents();
-  loadInitialState().catch((err) => showToast(err.message));
+  bindAuthEvents();
+  bindSubmissionEvents();
+  // Feature modules (office.js, meeting.js, team.js) load after this file
+  document.addEventListener('DOMContentLoaded', () => CG.emit('ready'));
+  boot().catch((err) => showToast(err.message));
   setInterval(sendPresenceHeartbeat, 20000);
 })();
