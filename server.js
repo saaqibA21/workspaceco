@@ -7,6 +7,8 @@ const { WorkspaceStore, createBlankWorkspaceData } = require('./lib/store');
 const { AuthStore } = require('./lib/auth');
 const office = require('./lib/office');
 const agents = require('./lib/agents');
+const zlib = require('node:zlib');
+const security = require('./lib/http-security');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -46,9 +48,18 @@ function sendJson(res, statusCode, data) {
   res.end(body);
 }
 
-function sendError(res, err) {
+function sendError(res, err, req) {
   const status = err.statusCode || 500;
-  sendJson(res, status, { error: err.message || 'Internal Server Error' });
+  if (status >= 500) {
+    console.error(`[error] ${req?.method || ''} ${req?.url || ''}`, err);
+  }
+  if (res.headersSent) {
+    res.destroy();
+    return;
+  }
+  if (err.retryAfter) res.setHeader('Retry-After', String(err.retryAfter));
+  // Don't leak internal details (file paths, stack messages) to the browser
+  sendJson(res, status, { error: status >= 500 ? 'Something went wrong on our side. Please try again.' : err.message || 'Request failed' });
 }
 
 async function readBody(req, maxBytes = 15 * 1024 * 1024) {
@@ -95,6 +106,31 @@ function parseCookies(header) {
 
 const SESSION_COOKIE = 'cg_session';
 
+/**
+ * STUN/TURN servers for calls. STUN alone works on most home/office networks; people behind
+ * strict firewalls also need a TURN relay (set TURN_URL/TURN_USERNAME/TURN_CREDENTIAL, or ICE_SERVERS as JSON).
+ */
+function iceServersFromEnv() {
+  if (process.env.ICE_SERVERS) {
+    try {
+      const parsed = JSON.parse(process.env.ICE_SERVERS);
+      if (Array.isArray(parsed)) return parsed;
+    } catch {
+      console.error('ICE_SERVERS is not valid JSON; using the default STUN server');
+    }
+  }
+  const servers = [{ urls: (process.env.STUN_URL || 'stun:stun.l.google.com:19302').split(',').map((u) => u.trim()) }];
+  if (process.env.TURN_URL) {
+    servers.push({
+      urls: process.env.TURN_URL.split(',').map((u) => u.trim()),
+      username: process.env.TURN_USERNAME || '',
+      credential: process.env.TURN_CREDENTIAL || '',
+    });
+  }
+  return servers;
+}
+const ICE_SERVERS = iceServersFromEnv();
+
 async function importOfficeFile(store, buffer, filename, projectId, actorId) {
   const ext = path.extname(String(filename || '')).toLowerCase();
   const title = path.basename(String(filename || 'Imported'), ext).slice(0, 140) || 'Imported';
@@ -112,9 +148,25 @@ async function importOfficeFile(store, buffer, filename, projectId, actorId) {
 function createApp({ dataDir, publicDir }) {
   const uploadsDir = path.join(dataDir, 'uploads');
   const auth = new AuthStore(dataDir, { legacyStoreFile: path.join(dataDir, 'store.json') });
+  const limits = {
+    loginIp: new security.RateLimiter({ limit: 30, windowMs: 15 * 60 * 1000 }),
+    loginAccount: new security.RateLimiter({ limit: 8, windowMs: 15 * 60 * 1000 }),
+    register: new security.RateLimiter({ limit: 10, windowMs: 60 * 60 * 1000 }),
+    invite: new security.RateLimiter({ limit: 20, windowMs: 15 * 60 * 1000 }),
+    api: new security.RateLimiter({ limit: Number(process.env.API_RATE_LIMIT_PER_MINUTE) || 3000, windowMs: 60 * 1000 }),
+  };
+  const limit = (limiter, key, what) => {
+    const wait = limiter.take(key);
+    if (wait) throw security.tooMany(wait, what);
+  };
   let authReady;
   const ensureReady = () => {
-    if (!authReady) authReady = Promise.all([auth.init(), fsp.mkdir(uploadsDir, { recursive: true })]);
+    if (!authReady) {
+      authReady = Promise.all([auth.init(), fsp.mkdir(uploadsDir, { recursive: true })]).catch((err) => {
+        authReady = null; // try again on the next request instead of failing forever
+        throw err;
+      });
+    }
     return authReady;
   };
 
@@ -216,7 +268,8 @@ function createApp({ dataDir, publicDir }) {
   }
 
   function setSessionCookie(req, res, token, maxAgeSeconds) {
-    const secure = String(req.headers['x-forwarded-proto'] || '').includes('https') ? '; Secure' : '';
+    const forced = String(process.env.COOKIE_SECURE || 'auto').toLowerCase();
+    const secure = forced === 'true' || (forced === 'auto' && security.isSecureRequest(req)) ? '; Secure' : '';
     res.setHeader(
       'Set-Cookie',
       `${SESSION_COOKIE}=${token ? encodeURIComponent(token) : ''}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure}`
@@ -253,6 +306,7 @@ function createApp({ dataDir, publicDir }) {
     }
 
     if (req.method === 'POST' && pathname === '/api/auth/register') {
+      limit(limits.register, security.clientIp(req), 'sign-ups from this network');
       const body = await readJsonBody(req, 64 * 1024);
       const account = await auth.register(body);
       // The very first person to sign up becomes owner of the existing (pre-login) workspace
@@ -272,7 +326,12 @@ function createApp({ dataDir, publicDir }) {
 
     if (req.method === 'POST' && pathname === '/api/auth/login') {
       const body = await readJsonBody(req, 64 * 1024);
+      const ip = security.clientIp(req);
+      const accountKey = String(body.email || '').trim().toLowerCase();
+      limit(limits.loginIp, ip, 'login attempts');
+      limit(limits.loginAccount, accountKey, 'login attempts for this account');
       const account = await auth.login(body);
+      limits.loginAccount.reset(accountKey);
       await startSession(req, res, account);
       sendJson(res, 200, mePayload(account.id, null));
       return true;
@@ -305,6 +364,7 @@ function createApp({ dataDir, publicDir }) {
 
     // Join with an invite code
     if (req.method === 'POST' && pathname === '/api/workspaces/join') {
+      limit(limits.invite, session.accountId, 'invite code attempts');
       const body = await readJsonBody(req, 64 * 1024);
       const target = auth.findWorkspaceByInvite(body.code);
       if (!target) throw Object.assign(new Error('That invite code is not valid'), { statusCode: 404 });
@@ -334,7 +394,10 @@ function createApp({ dataDir, publicDir }) {
     return false;
   }
 
+  const COMPRESSIBLE = new Set(['.html', '.css', '.js', '.json', '.svg', '.txt', '.md', '.csv']);
+
   async function serveStaticFile(req, res, baseDir, relPath) {
+    const isUpload = baseDir === uploadsDir;
     const safeRel = path.normalize(relPath).replace(/^(\.\.(\/|\\|$))+/, '');
     const fullPath = path.join(baseDir, safeRel);
     if (!fullPath.startsWith(path.resolve(baseDir))) {
@@ -349,8 +412,18 @@ function createApp({ dataDir, publicDir }) {
       }
       const ext = path.extname(fullPath).toLowerCase();
       const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-      const cacheControl = baseDir === publicDir ? 'no-cache' : 'public, max-age=31536000, immutable';
+      const cacheControl = isUpload ? 'private, max-age=31536000, immutable' : 'no-cache';
       const rangeHeader = req.headers.range;
+      const etag = `W/"${stat.size.toString(36)}-${Math.floor(stat.mtimeMs).toString(36)}"`;
+      const baseHeaders = { ETag: etag, 'Last-Modified': stat.mtime.toUTCString() };
+      if (isUpload) Object.assign(baseHeaders, security.uploadHeaders(ext));
+      else if (ext === '.html') security.setPageCsp(res);
+      for (const [k, v] of Object.entries(baseHeaders)) res.setHeader(k, v);
+      if (req.headers['if-none-match'] === etag) {
+        res.writeHead(304, { 'Cache-Control': cacheControl });
+        res.end();
+        return;
+      }
 
       if (rangeHeader && stat.size > 0) {
         const match = String(rangeHeader).match(/^bytes=(\d*)-(\d*)$/);
@@ -371,6 +444,11 @@ function createApp({ dataDir, publicDir }) {
         }
       }
 
+      if (!isUpload && COMPRESSIBLE.has(ext) && stat.size > 1024 && /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''))) {
+        res.writeHead(200, { 'Content-Type': contentType, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding', 'Cache-Control': cacheControl });
+        fs.createReadStream(fullPath).pipe(zlib.createGzip()).pipe(res);
+        return;
+      }
       res.writeHead(200, {
         'Content-Type': contentType,
         'Content-Length': stat.size,
@@ -385,18 +463,40 @@ function createApp({ dataDir, publicDir }) {
 
   const server = http.createServer(async (req, res) => {
     try {
-      await ensureReady();
+      security.setSecurityHeaders(req, res);
       const url = new URL(req.url, 'http://localhost');
-      const pathname = decodeURIComponent(url.pathname);
+      let pathname;
+      try {
+        pathname = decodeURIComponent(url.pathname);
+      } catch {
+        throw Object.assign(new Error('Bad request path'), { statusCode: 400 });
+      }
 
-      // Health check
+      // Health check (used by Docker / hosting platforms); doesn't wait for storage
       if (req.method === 'GET' && pathname === '/api/health') {
-        sendJson(res, 200, { ok: true });
+        let storage = 'ok';
+        try {
+          await ensureReady();
+        } catch {
+          storage = 'error';
+        }
+        sendJson(res, storage === 'ok' ? 200 : 503, { ok: storage === 'ok', storage, uptime: Math.round(process.uptime()) });
+        return;
+      }
+      await ensureReady();
+
+      if (!security.isSameOrigin(req)) {
+        sendJson(res, 403, { error: 'Cross-site request blocked' });
         return;
       }
 
-      // Uploaded media (images, documents & video reels): stored under unguessable names
+      // Uploaded media (images, documents & video reels): members only, stored under unguessable names
       if (req.method === 'GET' && pathname.startsWith('/uploads/')) {
+        const uploadSession = auth.getSession(parseCookies(req.headers.cookie)[SESSION_COOKIE] || '');
+        if (!uploadSession) {
+          sendJson(res, 401, { error: 'Please log in' });
+          return;
+        }
         await serveStaticFile(req, res, uploadsDir, pathname.slice('/uploads/'.length));
         return;
       }
@@ -408,6 +508,7 @@ function createApp({ dataDir, publicDir }) {
         return;
       }
 
+      limit(limits.api, security.clientIp(req), 'requests');
       const token = parseCookies(req.headers.cookie)[SESSION_COOKIE] || '';
       const session = auth.getSession(token);
       if (await handleAuthRoutes(req, res, pathname, session, token)) return;
@@ -439,6 +540,12 @@ function createApp({ dataDir, publicDir }) {
       const ch = channel(workspaceId);
       const fileUpdate = (file, extra = {}) =>
         broadcast('file_update', { file: { ...file }, updatedBy: actorId, ...extra });
+
+      // Call settings for the browser (STUN/TURN servers)
+      if (req.method === 'GET' && pathname === '/api/config') {
+        sendJson(res, 200, { iceServers: ICE_SERVERS });
+        return;
+      }
 
       // Server-Sent Events for real-time multi-user sync
       if (req.method === 'GET' && pathname === '/api/events') {
@@ -1168,14 +1275,22 @@ function createApp({ dataDir, publicDir }) {
 
       sendJson(res, 404, { error: 'Route not found' });
     } catch (err) {
-      sendError(res, err);
+      sendError(res, err, req);
     }
   });
+  // Sit behind proxies/load balancers cleanly (their idle timeout is usually 60s)
+  server.keepAliveTimeout = 65 * 1000;
+  server.headersTimeout = 66 * 1000;
 
   return {
     server,
     auth,
     getStore,
+    /** Waits until every pending save (accounts and all workspaces) is on disk. */
+    async flush() {
+      const loaded = await Promise.allSettled(Array.from(stores.values()));
+      await Promise.allSettled([auth.flush(), ...loaded.filter((r) => r.status === 'fulfilled').map((r) => r.value.flush())]);
+    },
     async start(port = Number(process.env.PORT) || 3456, host = '0.0.0.0') {
       await ensureReady();
       await new Promise((resolve) => server.listen(port, host, resolve));
@@ -1190,7 +1305,9 @@ function createApp({ dataDir, publicDir }) {
         }
         clients.clear();
       }
+      for (const l of Object.values(limits)) l.stop();
       await new Promise((resolve) => server.close(resolve));
+      await this.flush();
     },
   };
 }
@@ -1203,21 +1320,52 @@ const app = createApp({
 
 if (require.main === module) {
   const port = Number(process.env.PORT) || 3456;
-  app.start(port, '0.0.0.0').then((addr) => {
-    const nets = os.networkInterfaces();
-    const lanIps = [];
-    for (const iface of Object.values(nets)) {
-      for (const info of iface || []) {
-        if (info.family === 'IPv4' && !info.internal) {
-          lanIps.push(info.address);
+  const host = process.env.HOST || '0.0.0.0';
+  const production = process.env.NODE_ENV === 'production';
+
+  process.on('unhandledRejection', (err) => console.error('[unhandledRejection]', err));
+  process.on('uncaughtException', (err) => {
+    console.error('[uncaughtException]', err);
+    shutdown('uncaughtException', 1);
+  });
+
+  let stopping = false;
+  async function shutdown(signal, code = 0) {
+    if (stopping) return;
+    stopping = true;
+    console.log(`${signal} received: finishing saves and closing connections…`);
+    const force = setTimeout(() => {
+      console.error('Shutdown took too long; exiting');
+      process.exit(1);
+    }, 10000);
+    force.unref();
+    try {
+      await app.close();
+    } catch (err) {
+      console.error('Error while shutting down', err);
+      code = code || 1;
+    }
+    process.exit(code);
+  }
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
+
+  app.start(port, host).then((addr) => {
+    console.log(`Common Ground running (${production ? 'production' : 'development'})`);
+    console.log(`  Local:   http://localhost:${addr.port}`);
+    if (!production) {
+      for (const iface of Object.values(os.networkInterfaces())) {
+        for (const info of iface || []) {
+          if (info.family === 'IPv4' && !info.internal) console.log(`  Network: http://${info.address}:${addr.port}`);
         }
       }
     }
-    console.log(`Common Ground workstation running on:`);
-    console.log(`  Local:   http://localhost:${addr.port}`);
-    for (const ip of lanIps) {
-      console.log(`  Network: http://${ip}:${addr.port}`);
+    if (production && !security.TRUST_PROXY) {
+      console.log('  Note: TRUST_PROXY is off. Turn it on when running behind an HTTPS proxy or load balancer.');
     }
+  }).catch((err) => {
+    console.error('Could not start the server:', err);
+    process.exit(1);
   });
 }
 

@@ -10,3 +10,9 @@ Thumbs.db
 # Login accounts, password hashes and sessions
 data/auth.json
 data/auth.json.*.tmp
+
+# Runtime data: lives in DATA_DIR on the server, not in git
+data/*
+!data/uploads/
+data/uploads/*
+!data/uploads/.gitkeep

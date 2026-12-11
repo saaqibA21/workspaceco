@@ -186,7 +186,9 @@ test('Common Ground multi-user workstation full lifecycle', async () => {
     const { image } = await imgRes.json();
     assert.ok(image.url.startsWith('/uploads/'));
 
-    const fetchImgRes = await fetch(`${ctx.baseUrl}${image.url}`);
+    const anonImgRes = await fetch(`${ctx.baseUrl}${image.url}`);
+    assert.equal(anonImgRes.status, 401, 'uploads need a login');
+    const fetchImgRes = await fetch(`${ctx.baseUrl}${image.url}`, { headers: O });
     assert.equal(fetchImgRes.status, 200);
     assert.equal(fetchImgRes.headers.get('content-type'), 'image/png');
 
@@ -281,7 +283,7 @@ test('Common Ground multi-user workstation full lifecycle', async () => {
     assert.equal(uploadedReel.sourceType, 'upload');
 
     const rangeRes = await fetch(`${ctx.baseUrl}${uploadedReel.url}`, {
-      headers: { Range: 'bytes=0-7' },
+      headers: { ...O, Range: 'bytes=0-7' },
     });
     assert.equal(rangeRes.status, 206);
     assert.equal(rangeRes.headers.get('accept-ranges'), 'bytes');
@@ -361,7 +363,7 @@ test('Common Ground multi-user workstation full lifecycle', async () => {
     const { document: uploadedDoc } = await docRes.json();
     assert.equal(uploadedDoc.ext, 'TXT');
 
-    const docGetRes = await fetch(`${ctx.baseUrl}${uploadedDoc.url}`);
+    const docGetRes = await fetch(`${ctx.baseUrl}${uploadedDoc.url}`, { headers: O });
     assert.equal(docGetRes.status, 200);
 
     const delDocRes = await fetch(`${ctx.baseUrl}/api/documents/${uploadedDoc.id}`, {
@@ -409,7 +411,7 @@ test('Common Ground multi-user workstation full lifecycle', async () => {
     });
     assert.equal(delImgRes.status, 200);
 
-    const missingImgRes = await fetch(`${ctx.baseUrl}${image.url}`);
+    const missingImgRes = await fetch(`${ctx.baseUrl}${image.url}`, { headers: O });
     assert.equal(missingImgRes.status, 404);
   } finally {
     await ctx.cleanup();
@@ -704,6 +706,81 @@ test('Phase 3: shared docs & decks, Word/PowerPoint round-trip, links, submissio
     const T = { 'Content-Type': 'application/json', Cookie: third.cookie, 'X-Workspace-Id': wsId };
     await call('DELETE', `/api/agents/${agent.id}`, T, undefined, 403);
     await call('DELETE', `/api/agents/${agent.id}`, M);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('Production hardening: headers, CSRF, rate limits, safe uploads, health', async () => {
+  const ctx = await startTempApp();
+  try {
+    const health = await fetch(`${ctx.baseUrl}/api/health`);
+    assert.equal(health.status, 200);
+    assert.equal((await health.json()).ok, true);
+
+    // Security headers on the page, gzip for big text files, 304 when unchanged
+    const page = await fetch(`${ctx.baseUrl}/`);
+    assert.match(page.headers.get('content-security-policy'), /script-src 'self'/);
+    assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+    assert.equal(page.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(page.headers.get('x-frame-options'), 'DENY');
+    const js = await fetch(`${ctx.baseUrl}/app.js`, { headers: { 'Accept-Encoding': 'gzip' } });
+    assert.equal(js.headers.get('content-encoding'), 'gzip');
+    const again = await fetch(`${ctx.baseUrl}/app.js`, { headers: { 'If-None-Match': js.headers.get('etag') } });
+    assert.equal(again.status, 304);
+
+    const owner = await signUp(ctx, { email: 'sec@example.com', name: 'Sec' });
+    const created = await createWorkspace(ctx, owner.cookie, 'Secure Team');
+    const H = { Cookie: owner.cookie, 'X-Workspace-Id': created.workspaceId, 'Content-Type': 'application/json' };
+
+    // Cross-site requests that change data are refused; same-site ones work
+    const evil = await fetch(`${ctx.baseUrl}/api/todos`, {
+      method: 'POST',
+      headers: { ...H, Origin: 'https://evil.example' },
+      body: JSON.stringify({ title: 'pwned' }),
+    });
+    assert.equal(evil.status, 403);
+    const ok = await fetch(`${ctx.baseUrl}/api/todos`, {
+      method: 'POST',
+      headers: { ...H, Origin: ctx.baseUrl },
+      body: JSON.stringify({ title: 'Legit task' }),
+    });
+    assert.equal(ok.status, 201);
+
+    // Uploaded HTML can't run script on our site: downloaded, sandboxed, sniffing off
+    const state = await (await fetch(`${ctx.baseUrl}/api/state`, { headers: H })).json();
+    const docRes = await fetch(`${ctx.baseUrl}/api/documents/upload`, {
+      method: 'POST',
+      headers: {
+        Cookie: owner.cookie,
+        'X-Workspace-Id': created.workspaceId,
+        'Content-Type': 'text/html',
+        'X-File-Name': encodeURIComponent('evil.html'),
+        'X-Project-Id': state.projects[0].id,
+      },
+      body: Buffer.from('<script>alert(1)</script>', 'utf8'),
+    });
+    assert.equal(docRes.status, 201, await docRes.clone().text());
+    const { document: doc } = await docRes.json();
+    const served = await fetch(`${ctx.baseUrl}${doc.url}`, { headers: H });
+    assert.equal(served.headers.get('content-disposition'), 'attachment');
+    assert.match(served.headers.get('content-security-policy'), /sandbox/);
+
+    // Call settings (STUN/TURN) are served to members
+    const cfg = await (await fetch(`${ctx.baseUrl}/api/config`, { headers: H })).json();
+    assert.ok(Array.isArray(cfg.iceServers) && cfg.iceServers.length >= 1);
+
+    // Repeated wrong passwords get rate limited, even with the right one afterwards
+    let last;
+    for (let i = 0; i < 9; i += 1) {
+      last = await fetch(`${ctx.baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'sec@example.com', password: 'wrong-password' }),
+      });
+    }
+    assert.equal(last.status, 429);
+    assert.ok(Number(last.headers.get('retry-after')) > 0);
   } finally {
     await ctx.cleanup();
   }

@@ -5,7 +5,17 @@
   if (!CG) return;
   const { api, el, $, showToast } = CG;
 
-  const ICE_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }];
+  // Replaced by the server's STUN/TURN list (GET /api/config) before the first call
+  let ICE_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }];
+  let iceLoaded = false;
+  async function loadIceServers() {
+    if (iceLoaded) return;
+    try {
+      const { iceServers } = await api('/api/config', { method: 'GET' });
+      if (Array.isArray(iceServers) && iceServers.length) ICE_SERVERS = iceServers;
+      iceLoaded = true;
+    } catch {}
+  }
   let meeting = null;
   let inCall = false;
   let minimized = false;
@@ -127,6 +137,10 @@
       showCall(true);
       return;
     }
+    if (!window.isSecureContext) {
+      showToast('Camera, mic and screen sharing need HTTPS. Ask your admin to serve the app over https://');
+    }
+    await loadIceServers();
     try {
       const res = await api('/api/meeting/join', { method: 'POST', body: JSON.stringify({ clientId: me(), mic: false, cam: false }) });
       meeting = res.meeting;
@@ -305,7 +319,7 @@
       micTrack.enabled = !micTrack.enabled;
     } else {
       try {
-        const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const s = await navigator.mediaDevices?.getUserMedia({ audio: true });
         micTrack = s.getAudioTracks()[0];
         for (const p of peers.values()) attachLocalTracks(p);
       } catch {
@@ -323,7 +337,7 @@
       camTrack = null;
     } else {
       try {
-        const s = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 360 } });
+        const s = await navigator.mediaDevices?.getUserMedia({ video: { width: 640, height: 360 } });
         camTrack = s.getVideoTracks()[0];
       } catch {
         showToast('Camera not available or permission denied');

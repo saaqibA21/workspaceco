@@ -1,11 +1,12 @@
 {
   "name": "common-ground",
   "version": "1.0.0",
-  "description": "Common Ground — Multi-user collaborative workstation for jot points, to-do lists, images, and shared accounts.",
+  "description": "Common Ground: a shared team workspace with whiteboard, notes, docs & slides, meetings and AI agent teammates.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test tests"
+    "test": "node --test tests",
+    "audit": "npm audit --omit=dev"
   },
   "license": "MIT",
   "dependencies": {
@@ -15,5 +16,12 @@
     "jszip": "^3.10.2",
     "mammoth": "^1.13.1",
     "pptxgenjs": "^4.0.1"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "overrides": {
+    "zod": "^4.6.6",
+    "image-size": "^2.3.0"
   }
 }
