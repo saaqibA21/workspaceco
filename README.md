@@ -38,7 +38,19 @@ team.example.com {
 }
 ```
 
-On Render, Railway or Fly.io:
+### On Render
+
+[`render.yaml`](render.yaml) sets up the server, the disk and the settings. This uses a paid plan, because Render's free plan has no permanent disk.
+
+1. Sign in at https://dashboard.render.com and choose **New > Blueprint**.
+2. Connect GitHub and pick this repository.
+3. Check the price shown, then apply it.
+4. Open the `onrender.com` address when the deploy is live and sign up. Accounts and data start empty.
+
+Each push to `main` deploys again, with a short pause while the server restarts.
+
+### On Railway or Fly.io
+
 1. Create a service from this repo; they detect the `Dockerfile`.
 2. Attach a persistent volume at `/data`.
 3. Set `TRUST_PROXY=true`.

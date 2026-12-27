@@ -1,0 +1,25 @@
+# Render Blueprint: one always-on server with a permanent disk.
+# Format: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: common-ground
+    runtime: node
+    plan: 0.5c-512mb # the smallest paid plan; free plans can't have a disk
+    region: singapore # can't be changed later
+    branch: main
+    buildCommand: npm ci --omit=dev
+    startCommand: node server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: NODE_ENV
+        value: production
+      - key: DATA_DIR
+        value: /var/data
+      - key: TRUST_PROXY
+        value: "true"
+    disk:
+      name: data
+      mountPath: /var/data
+      sizeGB: 1 # can be made bigger later, never smaller
