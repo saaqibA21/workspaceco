@@ -56,7 +56,7 @@
       grid.appendChild(
         el('div', { class: `agent-card status-${st.cls}` }, [
           el('div', { class: 'agent-top' }, [
-            el('div', { class: 'agent-avatar', style: `background:${a.color}`, text: '🤖' }),
+            el('div', { class: 'agent-avatar', style: `background:${a.color}`, text: 'AI' }),
             el('div', { class: 'agent-info' }, [
               el('strong', { text: a.name }),
               el('span', { class: 'muted-text', text: `${a.agent?.specialty || 'agent'} · added by ${CG.getUser(a.agent?.addedBy).name}` }),
@@ -64,22 +64,22 @@
             el('span', { class: `agent-status ${st.cls}`, text: st.label }),
           ]),
           el('div', { class: 'agent-stats' }, [
-            el('span', { title: 'Open tasks', text: `📌 ${l.open} open` }),
-            el('span', { title: 'Waiting for review', text: `⏳ ${l.review}` }),
-            el('span', { title: 'Done', text: `✅ ${l.done}` }),
+            el('span', { title: 'Open tasks', text: `${l.open} open` }),
+            el('span', { title: 'Waiting for review', text: `${l.review} review` }),
+            el('span', { title: 'Done', text: `${l.done} done` }),
             el('span', { class: `agent-mood ${mood.cls}`, text: mood.text }),
           ]),
           el('div', { class: 'agent-actions' }, [
-            el('button', { type: 'button', class: 'btn btn-secondary btn-sm', title: 'Post a status report to the discussion', text: '📋 Report', onclick: (e) => run(a, 'report', e.currentTarget) }),
-            el('button', { type: 'button', class: 'btn btn-accent btn-sm', title: 'Pick up the next open task and submit it', text: '⚙️ Work', onclick: (e) => run(a, 'work', e.currentTarget) }),
+            el('button', { type: 'button', class: 'btn btn-secondary btn-sm', title: 'Post a status report to the discussion', text: 'Report', onclick: (e) => run(a, 'report', e.currentTarget) }),
+            el('button', { type: 'button', class: 'btn btn-accent btn-sm', title: 'Pick up the next open task and submit it', text: 'Work', onclick: (e) => run(a, 'work', e.currentTarget) }),
             canRemove
               ? el('button', {
                   type: 'button',
                   class: 'btn btn-ghost btn-sm',
                   title: 'Remove agent',
-                  text: '×',
+                  icon: 'close',
                   onclick: async () => {
-                    if (!confirm(`Remove ${a.name} from the workspace? Its tasks become unassigned.`)) return;
+                    if (!(await CGUI.confirm({ title: `Remove ${a.name}?`, message: 'Its to-dos become unassigned.', confirmLabel: 'Remove', danger: true }))) return;
                     try {
                       await api(`/api/agents/${a.id}`, { method: 'DELETE' });
                     } catch (err) {

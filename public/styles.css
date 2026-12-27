@@ -2032,7 +2032,7 @@ body.auth-locked .floating-profile-wrap { visibility: hidden; }
 .submission-view { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .submission-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .submission-note { margin: 0; white-space: pre-wrap; padding: 8px 10px; background: var(--surface-muted); border-radius: 10px; width: 100%; }
-.agent-name::before { content: '🤖 '; }
+.agent-name::before { content: '[AI] '; font-weight: 700; font-size: 0.8em; opacity: 0.75; }
 
 /* Team + agents in the hero card */
 .team-head-row { display: flex; justify-content: space-between; align-items: center; }
@@ -2194,3 +2194,1287 @@ body.editor-open { overflow: hidden; }
   .deck-thumb { width: 120px; flex-shrink: 0; }
 }
 .doc-page > p:only-of-type:last-child:has(> br:only-child)::before { content: 'Start writing here…'; color: #94a3b8; pointer-events: none; }
+
+/* Subtitles removed: descriptive lines under headings are hidden (code still updates them) */
+.wb-canvas-hint, #wf-hint, .discussion-desc, #schedule-subtitle, #music-sub { display: none !important; }
+
+
+/* =====================================================
+   3D PEBBLED PASSPORT BOOK COVER & FLIP ANIMATIONS
+   ===================================================== */
+.book-with-rail {
+  padding-top: 12px;
+  padding-bottom: 10px;
+  gap: 10px;
+}
+
+.ledger-book {
+  perspective: 1500px;
+  transform-style: preserve-3d;
+  border-radius: 6px 16px 16px 6px;
+  box-shadow:
+    0 18px 34px rgba(18, 28, 22, 0.28),
+    0 4px 10px rgba(0, 0, 0, 0.16);
+  transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1), background 0.3s ease;
+  min-height: 440px;
+}
+
+.book-peek-tab {
+  position: absolute;
+  font-size: 0.6rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  padding: 4px 10px;
+  border-radius: 5px;
+  background: #fdfbf5;
+  color: #333;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.14);
+  z-index: -1;
+  pointer-events: none;
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease;
+}
+
+.book-peek-tab.peek-top {
+  top: -13px;
+  left: 34px;
+  background: linear-gradient(135deg, #d97757, #f59e0b);
+  color: #fff;
+  transform: rotate(-2.5deg);
+}
+
+.book-peek-tab.peek-right {
+  right: -14px;
+  top: 44%;
+  background: #fff1f2;
+  color: #be123c;
+  border-color: rgba(190, 18, 60, 0.3);
+  transform: rotate(6deg);
+}
+
+.book-peek-tab.peek-bottom {
+  bottom: -13px;
+  left: 44%;
+  background: #faf5e8;
+  color: #4b5563;
+  transform: rotate(1.5deg);
+}
+
+.ledger-book.cover-closed:hover .book-peek-tab.peek-top { transform: translateY(-4px) rotate(-4deg); }
+.ledger-book.cover-closed:hover .book-peek-tab.peek-right { transform: translateX(4px) rotate(8deg); }
+.ledger-book.cover-closed:hover .book-peek-tab.peek-bottom { transform: translateY(4px) rotate(2deg); }
+
+.book-spine {
+  width: 15px;
+  background: linear-gradient(90deg, rgba(0, 0, 0, 0.42) 0%, rgba(255, 255, 255, 0.14) 45%, rgba(0, 0, 0, 0.32) 100%);
+  border-right: 1px solid rgba(255, 255, 255, 0.16);
+  z-index: 3;
+}
+
+.book-front-cover {
+  position: absolute;
+  inset: 0;
+  left: 6px;
+  z-index: 15;
+  border-radius: 4px 16px 16px 4px;
+  background-color: var(--cover-color, #2d55e5);
+  color: rgba(248, 250, 255, 0.96);
+  padding: 22px 22px 20px 30px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  overflow: hidden;
+  user-select: none;
+  transform-origin: left center;
+  transform-style: preserve-3d;
+  backface-visibility: hidden;
+  transform: rotateY(0deg);
+  transition:
+    transform 0.72s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.25s ease 0.48s,
+    box-shadow 0.3s ease;
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.32),
+    inset -4px -4px 14px rgba(0, 0, 0, 0.28),
+    12px 16px 30px rgba(10, 18, 30, 0.32);
+}
+
+.ledger-book:not(.cover-closed) .book-front-cover {
+  transform: rotateY(-168deg);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.cover-pebble-tex {
+  position: absolute;
+  inset: 0;
+  opacity: 0.34;
+  background-image:
+    radial-gradient(circle at 2px 2px, rgba(255, 255, 255, 0.28) 1px, transparent 0),
+    radial-gradient(circle at 5px 5px, rgba(0, 0, 0, 0.38) 1.2px, transparent 0);
+  background-size: 6px 6px;
+  pointer-events: none;
+}
+
+.cover-spine-crease {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 16px;
+  width: 3px;
+  background: linear-gradient(90deg, rgba(0, 0, 0, 0.45), rgba(255, 255, 255, 0.22));
+  pointer-events: none;
+}
+
+.cover-dappled-light {
+  position: absolute;
+  inset: -20%;
+  background:
+    radial-gradient(ellipse at 25% 20%, rgba(255, 255, 255, 0.16) 0%, transparent 50%),
+    radial-gradient(ellipse at 72% 65%, rgba(0, 0, 0, 0.28) 0%, transparent 48%),
+    radial-gradient(ellipse at 35% 78%, rgba(0, 0, 0, 0.2) 0%, transparent 42%);
+  pointer-events: none;
+  transition: transform 0.25s ease;
+}
+
+.cover-top-meta {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  opacity: 0.86;
+}
+
+.cover-book-title {
+  position: relative;
+  z-index: 2;
+  margin: 4px 0 0;
+  font-size: 1.48rem;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  text-align: center;
+  line-height: 1.08;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+}
+
+.cover-dot-emblem {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: repeat(11, 1fr);
+  gap: 3px;
+  width: 148px;
+  height: 148px;
+  padding: 6px;
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ledger-book.cover-closed:hover .cover-dot-emblem {
+  transform: scale(1.06);
+}
+
+.emblem-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+.emblem-dot.off {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.cover-bottom-meta {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+}
+
+.cover-open-hint {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  font-size: 0.65rem;
+  letter-spacing: 0.04em;
+  backdrop-filter: blur(4px);
+}
+
+.ledger-book.book-switching .book-page {
+  animation: bookPageReveal 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes bookPageReveal {
+  0% { transform: rotateY(-20deg) scale(0.97); opacity: 0.5; }
+  100% { transform: rotateY(0deg) scale(1); opacity: 1; }
+}
+
+.book-ruled-area.page-turn-next {
+  animation: pageTurnNext 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: left center;
+}
+
+.book-ruled-area.page-turn-prev {
+  animation: pageTurnPrev 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: left center;
+}
+
+@keyframes pageTurnNext {
+  0% { transform: rotateY(24deg); opacity: 0.42; }
+  100% { transform: rotateY(0deg); opacity: 1; }
+}
+
+@keyframes pageTurnPrev {
+  0% { transform: rotateY(-24deg); opacity: 0.42; }
+  100% { transform: rotateY(0deg); opacity: 1; }
+}
+
+
+/* =====================================================
+   FIX BOOK COVER CLOSE, ALIGNMENT + 3D STICKIES + WIDGET REMOVE/RESTORE
+   ===================================================== */
+.ledger-book {
+  transform-style: flat !important;
+  perspective: 1500px;
+}
+
+.book-bookmark {
+  pointer-events: none !important;
+}
+
+.book-header-controls {
+  position: relative;
+  z-index: 5;
+  flex-wrap: wrap;
+}
+
+.book-front-cover {
+  z-index: 25;
+  transition:
+    transform 0.58s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.14s ease 0s,
+    box-shadow 0.3s ease;
+}
+
+.ledger-book:not(.cover-closed) .book-front-cover {
+  transform: rotateY(-108deg);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 0.58s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.22s ease 0.34s;
+}
+
+/* Pixel-aligned Ledger Table & Ruled Rows */
+.book-summary-strip {
+  align-items: center;
+}
+
+.book-stat {
+  min-width: 0;
+}
+
+.book-stat strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.book-ruled-area {
+  background-image: none !important;
+  min-height: 210px;
+  max-height: 260px;
+}
+
+.book-margin-line {
+  left: 58px !important;
+  z-index: 2;
+}
+
+.book-table {
+  table-layout: fixed;
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.book-table th,
+.book-table td {
+  padding: 7px 5px;
+  vertical-align: middle;
+}
+
+.book-table th:nth-child(1),
+.book-table td:nth-child(1) {
+  width: 56px;
+  padding-right: 8px;
+  white-space: nowrap;
+  font-size: 0.7rem;
+}
+
+.book-table th:nth-child(2),
+.book-table td:nth-child(2) {
+  padding-left: 12px;
+  word-break: break-word;
+}
+
+.book-table th:nth-child(3),
+.book-table td:nth-child(3),
+.book-table th:nth-child(4),
+.book-table td:nth-child(4) {
+  width: 66px;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.book-table th:nth-child(5),
+.book-table td:nth-child(5) {
+  width: 52px;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.book-table tbody tr {
+  border-bottom: 1px solid var(--book-line);
+}
+
+.book-table tbody tr:last-child {
+  border-bottom: none;
+}
+
+/* 3D Tactile Passport-Style Sticky Notes (enhancing .sticky-note / .sticky-front / .sticky-back) */
+.sticky-wall-2col {
+  perspective: 900px;
+}
+
+.sticky-note {
+  position: relative;
+  border-radius: 5px 14px 14px 5px !important;
+  padding: 12px 12px 10px 18px !important;
+  overflow: visible !important;
+  transform-style: preserve-3d;
+  box-shadow:
+    0 10px 20px rgba(25, 22, 14, 0.14),
+    inset 0 1px 1px rgba(255, 255, 255, 0.45),
+    inset -3px -3px 10px rgba(0, 0, 0, 0.08) !important;
+}
+
+/* Pebbled passport grain overlay */
+.sticky-note::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  opacity: 0.24;
+  background-image:
+    radial-gradient(circle at 2px 2px, rgba(255, 255, 255, 0.42) 0.9px, transparent 0),
+    radial-gradient(circle at 5px 5px, rgba(0, 0, 0, 0.24) 1px, transparent 0);
+  background-size: 6px 6px;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.sticky-note > * {
+  position: relative;
+  z-index: 1;
+}
+
+.sticky-spine-line {
+  position: absolute !important;
+  left: 9px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: linear-gradient(90deg, rgba(0, 0, 0, 0.22), rgba(255, 255, 255, 0.35));
+  pointer-events: none;
+  z-index: 0 !important;
+}
+
+.sticky-dapple {
+  position: absolute !important;
+  inset: 0;
+  border-radius: inherit;
+  background:
+    radial-gradient(ellipse at 24% 18%, rgba(255, 255, 255, 0.28) 0%, transparent 52%),
+    radial-gradient(ellipse at 76% 74%, rgba(0, 0, 0, 0.12) 0%, transparent 48%);
+  pointer-events: none;
+  z-index: 0 !important;
+}
+
+.sticky-peek-tag {
+  position: absolute !important;
+  top: -9px;
+  right: 16px;
+  font-size: 0.56rem;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #242b2e;
+  color: #fff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
+  z-index: 0 !important;
+  pointer-events: none;
+  transform: rotate(3deg);
+  transition: transform 0.25s ease;
+}
+
+.sticky-note:hover .sticky-peek-tag {
+  transform: translateY(-3px) rotate(5deg);
+}
+
+/* Remove & Restore Workspace Elements */
+.board-widget.widget-removed {
+  display: none !important;
+}
+
+.remove-widget-btn {
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.remove-widget-btn:hover {
+  background: var(--expense-bg);
+  color: var(--expense);
+  border-color: rgba(190, 18, 60, 0.35);
+}
+
+.popover-elements-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.element-toggle-pill {
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  border-radius: 999px;
+  padding: 3px 8px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.element-toggle-pill.visible {
+  background: var(--charcoal);
+  border-color: var(--charcoal);
+  color: #fff;
+}
+
+
+/* =====================================================
+   DESK & TABLE BACKGROUNDS (Cutting Mat, Wood Tables, Cork, Blueprint)
+   ===================================================== */
+.desk-swatches {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.desk-swatch {
+  border: 2px solid var(--border);
+  border-radius: 9px;
+  padding: 6px 4px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: #1f2421;
+  cursor: pointer;
+  text-align: center;
+  transition: transform 0.14s ease, border-color 0.14s ease;
+}
+
+.desk-swatch:hover {
+  transform: translateY(-1px);
+}
+
+.desk-swatch.active {
+  border-color: var(--text);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+/* Soft dappled leaf/sunlight shadow overlay across sunlit desk surfaces */
+.desk-dapple-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  transition: opacity 0.35s ease;
+  background:
+    radial-gradient(ellipse 38% 32% at 14% 18%, rgba(255, 255, 235, 0.16) 0%, transparent 65%),
+    radial-gradient(ellipse 32% 44% at 86% 24%, rgba(6, 30, 14, 0.24) 0%, transparent 62%),
+    radial-gradient(ellipse 26% 30% at 72% 62%, rgba(6, 30, 14, 0.22) 0%, transparent 60%),
+    radial-gradient(ellipse 28% 24% at 22% 76%, rgba(6, 30, 14, 0.18) 0%, transparent 58%),
+    radial-gradient(ellipse 22% 20% at 48% 42%, rgba(6, 30, 14, 0.12) 0%, transparent 56%);
+}
+
+[data-desk="cutting-mat"] .desk-dapple-overlay,
+[data-desk="oak-table"] .desk-dapple-overlay,
+[data-desk="corkboard"] .desk-dapple-overlay {
+  opacity: 1;
+}
+
+.workspace-grid {
+  position: relative;
+  z-index: 1;
+}
+
+/* 1. Green Craft Cutting Mat (matching Builder Passport reference photo) */
+html[data-desk="cutting-mat"] body {
+  background-color: #4ea85d;
+  background-image:
+    /* Top ruler tick strip */
+    repeating-linear-gradient(
+      to right,
+      rgba(255, 255, 255, 0.45) 0px,
+      rgba(255, 255, 255, 0.45) 1px,
+      transparent 1px,
+      transparent 16px
+    ),
+    /* Major 80px grid */
+    linear-gradient(to right, rgba(255, 255, 255, 0.26) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.26) 1px, transparent 1px),
+    /* Minor 20px grid */
+    linear-gradient(to right, rgba(255, 255, 255, 0.11) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.11) 1px, transparent 1px);
+  background-size:
+    100% 10px,
+    80px 80px,
+    80px 80px,
+    20px 20px,
+    20px 20px;
+  background-position: 0 0, 0 10px, 0 10px, 0 10px, 0 10px;
+  background-repeat: no-repeat, repeat, repeat, repeat, repeat;
+}
+
+/* 2. Warm Oak Wood Table */
+html[data-desk="oak-table"] body {
+  background-color: #c89d6c;
+  background-image:
+    repeating-linear-gradient(
+      90deg,
+      rgba(92, 56, 24, 0.08) 0px,
+      rgba(92, 56, 24, 0.08) 2px,
+      transparent 2px,
+      transparent 180px
+    ),
+    repeating-linear-gradient(
+      180deg,
+      rgba(255, 236, 208, 0.09) 0px,
+      rgba(255, 236, 208, 0.09) 3px,
+      rgba(110, 68, 30, 0.06) 3px,
+      rgba(110, 68, 30, 0.06) 7px,
+      transparent 7px,
+      transparent 16px
+    ),
+    linear-gradient(135deg, #d7af7f 0%, #bf915e 52%, #cfa270 100%);
+  background-size: 180px 100%, 100% 24px, 100% 100%;
+}
+
+/* 3. Dark Walnut Studio Table */
+html[data-desk="walnut-table"] body {
+  background-color: #3b261a;
+  background-image:
+    repeating-linear-gradient(
+      90deg,
+      rgba(0, 0, 0, 0.24) 0px,
+      rgba(0, 0, 0, 0.24) 2px,
+      transparent 2px,
+      transparent 200px
+    ),
+    repeating-linear-gradient(
+      180deg,
+      rgba(255, 214, 170, 0.04) 0px,
+      rgba(255, 214, 170, 0.04) 2px,
+      rgba(18, 9, 4, 0.16) 2px,
+      rgba(18, 9, 4, 0.16) 8px,
+      transparent 8px,
+      transparent 18px
+    ),
+    linear-gradient(135deg, #4b3122 0%, #342015 55%, #462d1e 100%);
+  background-size: 200px 100%, 100% 28px, 100% 100%;
+}
+
+/* 4. Studio Corkboard */
+html[data-desk="corkboard"] body {
+  background-color: #c29563;
+  background-image:
+    radial-gradient(circle at 2px 3px, rgba(84, 52, 24, 0.26) 1.2px, transparent 0),
+    radial-gradient(circle at 7px 6px, rgba(255, 228, 190, 0.28) 1px, transparent 0),
+    radial-gradient(circle at 4px 8px, rgba(112, 70, 32, 0.18) 1.5px, transparent 0);
+  background-size: 10px 10px, 13px 13px, 17px 17px;
+}
+
+/* 5. Drafting Blueprint */
+html[data-desk="blueprint"] body {
+  background-color: #1e429f;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.2) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.2) 1px, transparent 1px),
+    linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 80px 80px, 80px 80px, 20px 20px, 20px 20px;
+}
+
+/* 6. Clean Dot Grid (uses active theme variables) */
+html[data-desk="dot-grid"] body {
+  background-color: var(--board-bg);
+  background-image: radial-gradient(var(--board-dot) 1.25px, transparent 1.25px);
+  background-size: 20px 20px;
+}
+
+
+/* =====================================================
+   DESK-DRIVEN COVER PALETTES & UNIVERSAL 3D PANEL COVERS
+   ===================================================== */
+html[data-desk="cutting-mat"] {
+  --cover-book: #2f57e6;
+  --cover-primary: #2f57e6;
+  --cover-secondary: #0f766e;
+  --cover-tertiary: #d9534f;
+  --cover-ink: #f8faff;
+}
+
+html[data-desk="oak-table"] {
+  --cover-book: #5c3a21;
+  --cover-primary: #5c3a21;
+  --cover-secondary: #3f6212;
+  --cover-tertiary: #b45309;
+  --cover-ink: #fdf6ec;
+}
+
+html[data-desk="walnut-table"] {
+  --cover-book: #242b2e;
+  --cover-primary: #242b2e;
+  --cover-secondary: #881337;
+  --cover-tertiary: #9a3412;
+  --cover-ink: #f5f3ef;
+}
+
+html[data-desk="corkboard"] {
+  --cover-book: #0f766e;
+  --cover-primary: #0f766e;
+  --cover-secondary: #3730a3;
+  --cover-tertiary: #c2410c;
+  --cover-ink: #f0fdf9;
+}
+
+html[data-desk="blueprint"] {
+  --cover-book: #0f172a;
+  --cover-primary: #0f172a;
+  --cover-secondary: #0369a1;
+  --cover-tertiary: #1d4ed8;
+  --cover-ink: #e0f2fe;
+}
+
+html[data-desk="dot-grid"] {
+  --cover-book: var(--charcoal);
+  --cover-primary: var(--charcoal);
+  --cover-secondary: var(--accent);
+  --cover-tertiary: #4f46e5;
+  --cover-ink: #ffffff;
+}
+
+/* Harmonize Account Book & Sticky Note peek tabs with active desk cover palette */
+.ledger-book {
+  background: var(--cover-book, #2f57e6) !important;
+}
+
+.book-front-cover {
+  background-color: var(--cover-book, #2f57e6) !important;
+  color: var(--cover-ink, #f8faff);
+}
+
+html[data-desk="blueprint"] .bento-card {
+  border-color: rgba(147, 197, 253, 0.45);
+}
+
+html[data-desk="walnut-table"] .bento-card,
+html[data-desk="oak-table"] .bento-card {
+  border-color: rgba(120, 82, 48, 0.28);
+}
+
+html[data-desk="cutting-mat"] .sticky-peek-tag { background: #2f57e6; }
+html[data-desk="oak-table"] .sticky-peek-tag { background: #5c3a21; }
+html[data-desk="walnut-table"] .sticky-peek-tag { background: #881337; }
+html[data-desk="corkboard"] .sticky-peek-tag { background: #0f766e; }
+html[data-desk="blueprint"] .sticky-peek-tag { background: #0369a1; }
+html[data-desk="dot-grid"] .sticky-peek-tag { background: var(--charcoal); }
+
+/* Universal 3D Pebbled Cover for Every Workspace Panel */
+.board-widget.has-cover {
+  position: relative;
+  perspective: 1500px;
+}
+
+.board-widget.has-cover.cover-closed {
+  min-height: 220px;
+}
+
+.widget-cover-btn {
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+.widget-cover-btn:hover {
+  border-color: var(--accent);
+}
+
+.widget-front-cover {
+  position: absolute;
+  inset: 0;
+  z-index: 22;
+  border-radius: var(--radius);
+  background-color: var(--widget-cover-bg, var(--cover-primary, #2f57e6));
+  color: var(--cover-ink, #f8faff);
+  padding: 16px 18px 14px 26px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+  overflow: hidden;
+  user-select: none;
+  transform-origin: left center;
+  transform: rotateY(0deg);
+  transition:
+    transform 0.56s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.14s ease 0s,
+    background-color 0.35s ease,
+    box-shadow 0.3s ease;
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.32),
+    inset -4px -4px 14px rgba(0, 0, 0, 0.28),
+    0 14px 28px rgba(10, 18, 30, 0.24);
+}
+
+.board-widget.has-cover:not(.cover-closed) .widget-front-cover {
+  transform: rotateY(-108deg);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 0.56s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.2s ease 0.32s;
+}
+
+/* Assign alternating harmonious desk-driven cover tones per widget */
+.board-widget[data-widget-id="stickies"] .widget-front-cover,
+.board-widget[data-widget-id="whiteboard"] .widget-front-cover,
+.board-widget[data-widget-id="meeting"] .widget-front-cover {
+  --widget-cover-bg: var(--cover-primary);
+}
+
+.board-widget[data-widget-id="schedule"] .widget-front-cover,
+.board-widget[data-widget-id="pool"] .widget-front-cover,
+.board-widget[data-widget-id="workflow"] .widget-front-cover,
+.board-widget[data-widget-id="kpis"] .widget-front-cover {
+  --widget-cover-bg: var(--cover-secondary);
+}
+
+.board-widget[data-widget-id="todos"] .widget-front-cover,
+.board-widget[data-widget-id="files"] .widget-front-cover,
+.board-widget[data-widget-id="discussion"] .widget-front-cover {
+  --widget-cover-bg: var(--cover-tertiary);
+}
+
+.widget-front-cover .cover-book-title {
+  font-size: clamp(1rem, 1.4vw, 1.35rem);
+  margin: 0;
+}
+
+.widget-front-cover .cover-dot-emblem {
+  width: 96px;
+  height: 96px;
+  gap: 2px;
+  padding: 2px;
+}
+
+.widget-front-cover .emblem-dot {
+  width: 6px;
+  height: 6px;
+}
+
+.board-widget.cover-closed:hover .widget-front-cover .cover-dot-emblem {
+  transform: scale(1.07);
+}
+
+.cover-bottom-meta {
+  justify-content: center;
+}
+
+.cover-open-hint {
+  display: none !important;
+}
+
+
+/* =====================================================
+   UI DESIGNER POLISH: GUTTERS, STATIONERY, TYPOGRAPHY, DOCK
+   ===================================================== */
+body {
+  font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+.num-col,
+.book-stat strong,
+.book-page-num,
+.book-table td:nth-child(1),
+.cover-top-meta,
+.book-stamp {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Safe viewport gutters so top-left Project Bar, top-right Profile FAB, and bottom Dock never collide */
+.workspace-grid {
+  padding: 58px 74px 88px 20px;
+  gap: 18px;
+}
+
+.grid-column {
+  gap: 18px;
+}
+
+.book-widget-shell {
+  margin: 8px 0;
+}
+
+.bento-card {
+  box-shadow:
+    0 14px 30px rgba(15, 25, 20, 0.14),
+    0 3px 8px rgba(0, 0, 0, 0.07);
+}
+
+/* Floating Top-Left Project Switcher Pill */
+.floating-project-bar {
+  position: fixed;
+  top: 12px;
+  left: 20px;
+  z-index: 88;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 10px 5px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  max-width: calc(100vw - 110px);
+}
+
+[data-theme="dark"] .floating-project-bar {
+  background: rgba(30, 35, 38, 0.9);
+}
+
+.floating-project-brand {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--accent), var(--charcoal));
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+/* Calm hover-revealed utility chrome on panels */
+.board-widget .drag-grip,
+.board-widget .widget-cover-btn,
+.board-widget .resize-step-btn,
+.board-widget .remove-widget-btn {
+  opacity: 0.34;
+  transition: opacity 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+
+.board-widget:hover .drag-grip,
+.board-widget:hover .widget-cover-btn,
+.board-widget:hover .resize-step-btn,
+.board-widget:hover .remove-widget-btn,
+.board-widget:focus-within .widget-cover-btn,
+.board-widget:focus-within .resize-step-btn,
+.board-widget:focus-within .remove-widget-btn {
+  opacity: 1;
+}
+
+/* Improved small-label readability */
+.muted-text {
+  font-size: 0.78rem;
+}
+
+.sticky-point-row {
+  font-size: 0.8rem;
+}
+
+.sticky-footer {
+  font-size: 0.72rem;
+}
+
+/* Physical Stationery Styling */
+/* 1. Aluminum-framed Whiteboard */
+.board-widget[data-widget-id="whiteboard"] .wb-canvas-wrap {
+  border: 3px solid #cbd5e1;
+  border-radius: 10px;
+  box-shadow:
+    inset 0 2px 6px rgba(0, 0, 0, 0.08),
+    0 4px 12px rgba(0, 0, 0, 0.06);
+}
+
+[data-theme="dark"] .board-widget[data-widget-id="whiteboard"] .wb-canvas-wrap {
+  border-color: #475569;
+}
+
+#wb-canvas {
+  height: 310px;
+}
+
+/* 2. Sticky Note ink-on-paper underline input (no jarring white pill) */
+.sticky-add-point-form input {
+  background: transparent !important;
+  border: none !important;
+  border-bottom: 1.5px dashed rgba(0, 0, 0, 0.24) !important;
+  border-radius: 0 !important;
+  padding: 4px 2px !important;
+}
+
+[data-theme="dark"] .sticky-add-point-form input {
+  border-bottom-color: rgba(255, 255, 255, 0.28) !important;
+}
+
+.sticky-add-point-form input:focus {
+  border-bottom-color: rgba(0, 0, 0, 0.55) !important;
+}
+
+/* 3. To-Do Clipboard Accent & Calendar Tear-Off Pad */
+.board-widget[data-widget-id="todos"] {
+  border-top: 5px solid var(--charcoal);
+}
+
+.board-widget[data-widget-id="schedule"] {
+  border-top: 5px solid var(--accent);
+}
+
+/* Floating Bottom Desk Dock */
+.desk-dock {
+  position: fixed;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 88;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--border);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2);
+  max-width: calc(100vw - 28px);
+}
+
+[data-theme="dark"] .desk-dock {
+  background: rgba(26, 30, 34, 0.92);
+}
+
+.dock-presets {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dock-preset-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.dock-preset-btn:hover {
+  background: var(--surface-muted);
+  color: var(--text);
+}
+
+.dock-preset-btn.active {
+  background: var(--charcoal);
+  color: #fff;
+}
+
+.dock-hidden-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  border-left: 1px solid var(--border);
+  padding-left: 8px;
+}
+
+.dock-hidden-pills:empty {
+  display: none;
+}
+
+.dock-restore-chip {
+  border: 1px dashed var(--accent);
+  background: rgba(243, 156, 18, 0.12);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 4px 9px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.dock-restore-chip:hover {
+  background: var(--accent);
+  color: #fff;
+}
+
+@media (max-width: 1220px) {
+  .workspace-grid {
+    padding: 62px 14px 96px;
+  }
+}
+
+
+/* =====================================================
+   MATCH OPENED PANEL PALETTES TO ACTIVE DESK BACKGROUND
+   + TOP-LEFT PROJECT BAR CLEARANCE
+   ===================================================== */
+.workspace-grid {
+  padding-top: 68px !important;
+}
+
+.floating-project-bar {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.floating-project-bar::-webkit-scrollbar {
+  display: none;
+}
+
+/* 1. Green Cutting Mat -> Crisp Studio Cobalt & Slate inside all opened panels */
+html[data-desk="cutting-mat"] {
+  --accent: #2f57e6;
+  --accent-hover: #2345c4;
+  --charcoal: #1e293b;
+  --charcoal-tile: #334155;
+  --surface-muted: #f3f7f4;
+  --border: #d5e2d8;
+  --secondary: #e8f0ea;
+  --secondary-hover: #dae6dd;
+}
+
+html[data-desk="cutting-mat"][data-theme="dark"] {
+  --surface-muted: #222b26;
+  --border: #314038;
+  --secondary: #26332c;
+  --secondary-hover: #314239;
+}
+
+/* 2. Oak Wood Table -> Warm Espresso & Amber inside all opened panels */
+html[data-desk="oak-table"] {
+  --accent: #b45309;
+  --accent-hover: #92400e;
+  --charcoal: #4a2e1b;
+  --charcoal-tile: #634028;
+  --surface-muted: #faf5ed;
+  --border: #e7d9c6;
+  --secondary: #f2e8da;
+  --secondary-hover: #e6d7c3;
+}
+
+html[data-desk="oak-table"][data-theme="dark"] {
+  --surface-muted: #2b231c;
+  --border: #42352a;
+  --secondary: #332920;
+  --secondary-hover: #423529;
+}
+
+/* 3. Dark Walnut Table -> Rich Brass & Charcoal inside all opened panels */
+html[data-desk="walnut-table"] {
+  --accent: #9a3412;
+  --accent-hover: #7c2d12;
+  --charcoal: #242b2e;
+  --charcoal-tile: #3a4347;
+  --surface-muted: #f7f4f0;
+  --border: #dfd6cb;
+  --secondary: #ede7df;
+  --secondary-hover: #e0d7cc;
+}
+
+html[data-desk="walnut-table"][data-theme="dark"] {
+  --surface-muted: #26221f;
+  --border: #3b3430;
+  --secondary: #2e2925;
+  --secondary-hover: #3b3430;
+}
+
+/* 4. Studio Corkboard -> Deep Teal & Warm Sand inside all opened panels */
+html[data-desk="corkboard"] {
+  --accent: #0f766e;
+  --accent-hover: #0d5e58;
+  --charcoal: #1f2937;
+  --charcoal-tile: #334155;
+  --surface-muted: #f5f3ee;
+  --border: #e1dacb;
+  --secondary: #ece7dc;
+  --secondary-hover: #dfd8c8;
+}
+
+html[data-desk="corkboard"][data-theme="dark"] {
+  --surface-muted: #222827;
+  --border: #323c3a;
+  --secondary: #28302e;
+  --secondary-hover: #333d3b;
+}
+
+/* 5. Drafting Blueprint -> Cyan-Blue & Navy inside all opened panels */
+html[data-desk="blueprint"] {
+  --accent: #0284c7;
+  --accent-hover: #0369a1;
+  --charcoal: #0f172a;
+  --charcoal-tile: #1e293b;
+  --surface-muted: #f0f6ff;
+  --border: #c7dcf8;
+  --secondary: #e2eeff;
+  --secondary-hover: #cfe2fc;
+}
+
+html[data-desk="blueprint"][data-theme="dark"] {
+  --surface-muted: #1b2436;
+  --border: #2a3954;
+  --secondary: #212c42;
+  --secondary-hover: #2b3a56;
+}
+
+/* Harmonize book paper stamps & active buttons inside Account Book too */
+html[data-desk="cutting-mat"] .book-stamp {
+  color: #2f57e6;
+  border-color: rgba(47, 87, 230, 0.35);
+}
+
+html[data-desk="oak-table"] .book-stamp {
+  color: #92400e;
+  border-color: rgba(146, 64, 14, 0.35);
+}
+
+html[data-desk="corkboard"] .book-stamp {
+  color: #0f766e;
+  border-color: rgba(15, 118, 110, 0.35);
+}
+
+html[data-desk="blueprint"] .book-stamp {
+  color: #0369a1;
+  border-color: rgba(3, 105, 161, 0.35);
+}
+
+
+/* =====================================================
+   OPENED CARDS KEEP BOUND COVER FRAME & DESK-MATCHED TINT
+   ===================================================== */
+.board-widget[data-widget-id="stickies"],
+.board-widget[data-widget-id="whiteboard"],
+.board-widget[data-widget-id="meeting"] {
+  --widget-cover-bg: var(--cover-primary, #2f57e6);
+}
+
+.board-widget[data-widget-id="schedule"],
+.board-widget[data-widget-id="pool"],
+.board-widget[data-widget-id="workflow"],
+.board-widget[data-widget-id="kpis"] {
+  --widget-cover-bg: var(--cover-secondary, #0f766e);
+}
+
+.board-widget[data-widget-id="todos"],
+.board-widget[data-widget-id="files"],
+.board-widget[data-widget-id="discussion"] {
+  --widget-cover-bg: var(--cover-tertiary, #d9534f);
+}
+
+/* Desk-matched interior paper surfaces when covers are open */
+html[data-desk="cutting-mat"]:not([data-theme="dark"]) {
+  --surface: #edf6ef;
+  --surface-muted: #e2f0e5;
+  --border: #c2dec8;
+}
+
+html[data-desk="oak-table"]:not([data-theme="dark"]) {
+  --surface: #fbf3e6;
+  --surface-muted: #f3e7d3;
+  --border: #dfc9ad;
+}
+
+html[data-desk="walnut-table"]:not([data-theme="dark"]) {
+  --surface: #f2ece4;
+  --surface-muted: #e7dfd4;
+  --border: #cfc2b2;
+}
+
+html[data-desk="corkboard"]:not([data-theme="dark"]) {
+  --surface: #f8f2e7;
+  --surface-muted: #efe6d5;
+  --border: #d9cbb3;
+}
+
+html[data-desk="blueprint"]:not([data-theme="dark"]) {
+  --surface: #e8f1ff;
+  --surface-muted: #dae8ff;
+  --border: #b3cffc;
+}
+
+/* Give opened panels a tactile bound spine + matching cover trim */
+html:not([data-desk="dot-grid"]) .board-widget.has-cover.bento-card {
+  border: 2px solid color-mix(in srgb, var(--widget-cover-bg) 55%, var(--border));
+  border-left: 11px solid var(--widget-cover-bg);
+  background: var(--surface);
+}
+
+html:not([data-desk="dot-grid"]) .board-widget.has-cover .widget-bar {
+  padding-bottom: 6px;
+  border-bottom: 1px dashed color-mix(in srgb, var(--widget-cover-bg) 28%, transparent);
+}
+
+/* Keep the dry-erase whiteboard surface bright inside its desk-matched frame */
+html:not([data-desk="dot-grid"]) .board-widget[data-widget-id="whiteboard"] .wb-canvas-wrap {
+  background-color: #f9fcfa;
+  border-color: color-mix(in srgb, var(--widget-cover-bg) 42%, #cbd5e1);
+}

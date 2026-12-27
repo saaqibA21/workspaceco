@@ -5,14 +5,14 @@
   const { api, el, $, $$, showToast } = CG;
 
   const PROVIDER_ICON = {
-    'google-drive': '🟢',
-    'google-meet': '🎥',
-    onedrive: '🔷',
-    dropbox: '📦',
-    icloud: '☁️',
-    box: '🗃️',
-    figma: '🎨',
-    web: '🔗',
+    'google-drive': 'GD',
+    'google-meet': 'GM',
+    onedrive: 'OD',
+    dropbox: 'DB',
+    icloud: 'iC',
+    box: 'BX',
+    figma: 'FG',
+    web: 'URL',
   };
   const PROVIDER_NAME = {
     'google-drive': 'Google Drive',
@@ -33,19 +33,25 @@
     $('#badge-files').textContent = String(files.length);
     list.innerHTML = '';
     if (!files.length) {
-      list.appendChild(el('li', { class: 'empty-state', text: 'No shared docs or slides yet. Make one, import a .docx/.pptx, or drop one on the page.' }));
+      list.appendChild(CGUI.emptyState({ tag: 'li', icon: 'doc', title: 'Write together', hint: 'Create a doc or deck and edit it with your team, live.' }));
       return;
     }
     for (const f of files) {
       const editors = Array.from(presence.values()).filter((p) => p.fileId === f.id && p.userId !== CG.activeUserId);
       list.appendChild(
-        el('li', { class: `office-file kind-${f.kind}`, onclick: () => openFile(f.id) }, [
-          el('span', { class: 'office-file-icon', text: f.kind === 'deck' ? 'P' : 'W' }),
+        el('li', {
+          class: `office-file kind-${f.kind}`,
+          role: 'button',
+          tabindex: '0',
+          onclick: () => openFile(f.id),
+          onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openFile(f.id); } },
+        }, [
+          el('span', { class: 'office-file-icon', icon: f.kind === 'deck' ? 'slides' : 'doc' }),
           el('div', { class: 'office-file-meta' }, [
             el('strong', { text: f.title }),
             el('span', {
               class: 'muted-text',
-              text: `${f.kind === 'deck' ? `${f.slideCount || 0} slides` : `${f.wordCount || 0} words`} · edited by ${CG.getUser(f.updatedBy).name} ${CG.formatRelativeTime(f.updatedAt)}`,
+              text: `${f.kind === 'deck' ? `${f.slideCount || 0} ${f.slideCount === 1 ? 'slide' : 'slides'}` : `${f.wordCount || 0} ${f.wordCount === 1 ? 'word' : 'words'}`} · edited by ${CG.getUser(f.updatedBy).name} ${CG.formatRelativeTime(f.updatedAt)}`,
             }),
           ]),
           editors.length
@@ -58,12 +64,12 @@
 
   function avatar(userId, size = '') {
     const u = CG.getUser(userId);
-    return el('span', { class: `mini-avatar ${size} ${u.isAgent ? 'is-agent' : ''}`, style: `background:${u.color}`, title: u.name, text: u.isAgent ? '🤖' : u.name.slice(0, 2).toUpperCase() });
+    return el('span', { class: `mini-avatar ${size} ${u.isAgent ? 'is-agent' : ''}`, style: `background:${u.color}`, title: u.name, text: u.isAgent ? 'AI' : u.name.slice(0, 2).toUpperCase() });
   }
 
   async function createFile(kind) {
     try {
-      const title = prompt(kind === 'deck' ? 'Name your slide deck' : 'Name your document', kind === 'deck' ? 'New deck' : 'New document');
+      const title = await CGUI.prompt({ title: kind === 'deck' ? 'New slide deck' : 'New document', value: kind === 'deck' ? 'Untitled deck' : 'Untitled document', label: 'Name', maxLength: 140, confirmLabel: 'Create' });
       if (title === null) return;
       const { file } = await api('/api/files', { method: 'POST', body: JSON.stringify({ kind, title, projectId: CG.activeProjectId }) });
       openFile(file.id);
@@ -80,7 +86,7 @@
     }
     try {
       showToast(`Importing ${file.name}…`);
-      const res = await fetch('/api/files/import', {
+      const res = await CG.reach('/api/files/import', {
         method: 'POST',
         headers: CG.uploadHeaders({ 'X-File-Name': encodeURIComponent(file.name), 'X-Project-Id': CG.activeProjectId, 'Content-Type': 'application/octet-stream' }),
         body: file,
@@ -119,7 +125,7 @@
       $('#editor-kind').textContent = file.kind === 'deck' ? 'SLIDES' : 'DOC';
       $('#editor-kind').className = `editor-kind kind-${file.kind}`;
       $('#editor-export-btn').href = `/api/files/${file.id}/export?workspaceId=${encodeURIComponent(CG.activeWorkspaceId)}`;
-      $('#editor-export-btn').textContent = file.kind === 'deck' ? '⬇ .pptx' : '⬇ .docx';
+      $('#editor-export-btn').textContent = file.kind === 'deck' ? 'Download .pptx' : 'Download .docx';
       $('#editor-present-btn').classList.toggle('hidden', file.kind !== 'deck');
       $('#doc-editor').classList.toggle('hidden', file.kind !== 'doc');
       $('#deck-editor').classList.toggle('hidden', file.kind !== 'deck');
@@ -129,6 +135,7 @@
         slideIndex = 0;
         renderDeck();
       }
+      $('#editor-delete-btn').classList.toggle('hidden', !CG.canManage(file));
       setSaveState('Saved');
       sendPresence();
       clearInterval(presenceTimer);
@@ -142,6 +149,17 @@
   async function closeEditor() {
     if (!current) return;
     await flushSave();
+    while (saving) await new Promise((r) => setTimeout(r, 50));
+    if (dirty && !pendingRemote) await flushSave();
+    if (!current) return;
+    if (pendingRemote) {
+      showToast('Choose which version to keep first');
+      return;
+    }
+    if (dirty && !(await CGUI.confirm({ title: 'Close without saving?', message: 'Your latest changes couldn’t be saved and will be lost.', confirmLabel: 'Close anyway', cancelLabel: 'Keep editing', danger: true }))) return;
+    dirty = false;
+    dirtySlides.clear();
+    clearTimeout(saveTimer);
     const fileId = current.id;
     current = null;
     clearInterval(presenceTimer);
@@ -181,8 +199,9 @@
     const agents = CG.state.users.filter((u) => u.isAgent);
     sel.innerHTML = '';
     if (!agents.length) sel.appendChild(el('option', { value: '', text: 'No agents yet' }));
-    for (const a of agents) sel.appendChild(el('option', { value: a.id, text: `🤖 ${a.name} (${a.agent?.specialty || 'agent'})` }));
+    for (const a of agents) sel.appendChild(el('option', { value: a.id, text: `${a.name} (${a.agent?.specialty || 'agent'})` }));
     $('#editor-agent-btn').disabled = !agents.length;
+    for (const control of [sel, $('#editor-agent-btn')]) control.classList.toggle('hidden', !agents.length);
   }
 
   function scheduleSave(delay = 700) {
@@ -192,21 +211,40 @@
     saveTimer = setTimeout(() => flushSave(), delay);
   }
 
+  let keepPrevious = false; // ask the server to keep their version in the history when I save over it
+
+  function showConflict(file) {
+    pendingRemote = file;
+    const who = file.updatedBy === CG.activeUserId ? 'You changed this document in another window' : `${CG.getUser(file.updatedBy).name} changed this document`;
+    $('#editor-conflict-text').textContent = `${who} while you were typing here. Yours isn’t saved yet.`;
+    $('#editor-conflict').classList.remove('hidden');
+    setSaveState('Not saved');
+  }
+
+  function hideConflict() {
+    pendingRemote = null;
+    $('#editor-conflict').classList.add('hidden');
+  }
+
   async function flushSave() {
     clearTimeout(saveTimer);
-    if (!current || !dirty || saving) return;
+    if (!current || !dirty || saving || pendingRemote) return; // with a clash open, wait for the person to choose
     saving = true;
+    let lost = false;
     setSaveState('Saving…');
     try {
       if (current.kind === 'doc') {
         const html = $('#doc-page').innerHTML;
         const { file } = await api(`/api/files/${current.id}`, {
           method: 'PATCH',
-          body: JSON.stringify({ html, title: $('#editor-title').value, baseVersion: current.version, clientId: CG.clientId }),
+          body: JSON.stringify({ html, title: $('#editor-title').value, baseVersion: current.version, keepPrevious, clientId: CG.clientId }),
         });
+        keepPrevious = false;
         if (current && current.id === file.id) {
           current.version = file.version;
           if ($('#doc-page').innerHTML === html) dirty = false;
+          if (pendingRemote && pendingRemote.version <= current.version) hideConflict();
+          else if (pendingRemote && !dirty) applyRemoteDoc(pendingRemote);
         }
       } else {
         await saveDirtySlides();
@@ -214,11 +252,15 @@
       }
       setSaveState(dirty ? 'Editing…' : 'Saved');
     } catch (err) {
-      setSaveState('Not saved');
-      showToast(err.message);
+      lost = Boolean(err.offline);
+      setSaveState(lost ? 'Not saved yet. Keep this open: it saves when you’re back online' : 'Not saved');
+      if (lost) return; // finally tries again
+      if (err.data?.conflict) showConflict(err.data.file);
+      else showToast(err.message);
     } finally {
       saving = false;
-      if (dirty) scheduleSave(1200);
+      if (lost) saveTimer = setTimeout(() => flushSave(), 4000);
+      else if (dirty && !pendingRemote) scheduleSave(1200);
     }
   }
 
@@ -226,14 +268,10 @@
   CG.on('sse:file_update', ({ file, updatedBy, clientId }) => {
     if (!current || file.id !== current.id) return;
     if (clientId && clientId === CG.clientId) return; // echo of my own save
+    if (file.version <= (pendingRemote || current).version) return; // already have this one, or a newer one
     if (current.kind === 'doc') {
-      if (updatedBy === CG.activeUserId && !clientId) {
-        // e.g. an agent action I triggered, or my other tab
-      }
       if (dirty) {
-        pendingRemote = file;
-        $('#editor-conflict-text').textContent = `${CG.getUser(updatedBy).name} changed this document while you were typing.`;
-        $('#editor-conflict').classList.remove('hidden');
+        showConflict(file);
         return;
       }
       applyRemoteDoc(file);
@@ -296,6 +334,75 @@
     }
   }
 
+  // ------------------------------------------------------------------ history
+  let historyPick = null;
+
+  function bindHistory() {
+    const modal = $('#history-modal');
+    const when = (iso) => new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+
+    const pick = async (version, row) => {
+      try {
+        const { version: full } = await api(`/api/files/${current.id}/versions/${version.id}`, { method: 'GET' });
+        historyPick = full;
+        $$('#history-list button').forEach((b) => b.setAttribute('aria-pressed', String(b === row)));
+        const box = $('#history-preview');
+        box.replaceChildren();
+        if (full.html !== undefined) box.appendChild(Object.assign(el('div', { class: 'doc-page history-doc' }), { innerHTML: full.html }));
+        else for (const s of full.slides) box.appendChild(el('div', { class: 'thumb-frame' }, [buildSlide(s)]));
+        box.scrollTop = 0;
+        $('#history-restore-btn').disabled = false;
+      } catch (err) {
+        showToast(err.message);
+      }
+    };
+
+    $('#editor-history-btn').addEventListener('click', async () => {
+      await flushSave();
+      try {
+        const { versions } = await api(`/api/files/${current.id}/versions`, { method: 'GET' });
+        historyPick = null;
+        $('#history-restore-btn').disabled = true;
+        $('#history-restore-btn').classList.toggle('hidden', !versions.length);
+        $('#history-preview').replaceChildren();
+        $('#history-preview').classList.toggle('hidden', !versions.length);
+        $('#history-list').replaceChildren(
+          ...(versions.length
+            ? versions.map((v) =>
+                el('li', {}, [
+                  el('button', { type: 'button', 'aria-pressed': 'false', onclick: (e) => pick(v, e.currentTarget) }, [
+                    el('strong', { text: when(v.updatedAt) }),
+                    el('span', { class: 'muted-text', text: CG.getUser(v.updatedBy).name }),
+                  ]),
+                ])
+              )
+            : [CGUI.emptyState({ icon: 'doc', title: 'No earlier versions yet', hint: 'They’re kept as you and your team make changes.', tag: 'li' })])
+        );
+        modal.showModal();
+        $('#history-list button')?.click();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+    $('#close-history-modal').addEventListener('click', () => modal.close());
+    $('#history-restore-btn').addEventListener('click', async () => {
+      if (!historyPick) return;
+      if (dirty) {
+        showToast('Save your latest changes first');
+        return;
+      }
+      try {
+        const { file } = await api(`/api/files/${current.id}/versions/${historyPick.id}/restore`, { method: 'POST' });
+        modal.close();
+        if (current.kind === 'doc') applyRemoteDoc(file);
+        else applyRemoteDeck(file);
+        showToast('Earlier version restored. The one it replaced is in History.');
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+  }
+
   function applyRemoteDoc(file) {
     const page = $('#doc-page');
     const offset = caretOffset(page);
@@ -306,8 +413,7 @@
     page.innerHTML = file.html;
     restoreCaret(page, offset);
     updateWordCount();
-    pendingRemote = null;
-    $('#editor-conflict').classList.add('hidden');
+    hideConflict();
   }
 
   function updateWordCount() {
@@ -348,10 +454,23 @@
         ctrl.addEventListener('input', () => exec(cmd, ctrl.value));
       } else {
         ctrl.addEventListener('mousedown', (e) => e.preventDefault()); // keep the text selection
-        ctrl.addEventListener('click', () => {
+        ctrl.addEventListener('click', async () => {
           if (cmd === 'createLink') {
-            const url = prompt('Link address (https://…)', 'https://');
-            if (url && /^https?:\/\//i.test(url)) exec('createLink', url);
+            // The dialog takes focus, so remember what was selected in the document
+            const selection = window.getSelection();
+            const range = selection.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+            const url = await CGUI.prompt({ title: 'Add a link', value: 'https://', label: 'Address', confirmLabel: 'Add link', maxLength: 2000 });
+            if (!url || url === 'https://') return;
+            if (!/^https?:\/\//i.test(url)) {
+              showToast('Links need to start with https://');
+              return;
+            }
+            if (range) {
+              $('#doc-page').focus();
+              selection.removeAllRanges();
+              selection.addRange(range);
+            }
+            exec('createLink', url);
           } else if (cmd === 'insertImage') {
             $('#doc-image-input').click();
           } else if (cmd === 'insertTable') {
@@ -443,7 +562,7 @@
       if ((slide.layout === 'image' || slide.layout === 'content') && slide.imageUrl) {
         body.appendChild(el('div', { class: 'slide-image' }, [el('img', { src: slide.imageUrl, alt: '' })]));
       } else if (slide.layout === 'image') {
-        body.appendChild(el('div', { class: 'slide-image empty', text: editable ? 'Use “🖼️ Image” above to add a picture' : '' }));
+        body.appendChild(el('div', { class: 'slide-image empty', text: editable ? 'Add image' : '' }));
       }
       root.appendChild(body);
     }
@@ -602,7 +721,7 @@
         showToast('A deck needs at least one slide');
         return;
       }
-      if (!confirm('Delete this slide for everyone?')) return;
+      if (!(await CGUI.confirm({ title: 'Delete this slide?', message: 'It’s removed for everyone.', confirmLabel: 'Delete slide', danger: true }))) return;
       try {
         const slideId = currentSlide().id;
         dirtySlides.delete(slideId);
@@ -667,13 +786,13 @@
     $('#badge-links').textContent = String(links.length);
     list.innerHTML = '';
     if (!links.length) {
-      list.appendChild(el('li', { class: 'empty-state', text: 'Share Google Drive, OneDrive, Dropbox or any web link with the team.' }));
+      list.appendChild(CGUI.emptyState({ tag: 'li', icon: 'link', title: 'No links yet', hint: 'Share a Drive, OneDrive, Dropbox or web link.' }));
       return;
     }
     for (const link of links) {
       list.appendChild(
         el('li', { class: 'doc-row' }, [
-          el('span', { class: `doc-badge provider-${link.provider}`, title: PROVIDER_NAME[link.provider], text: PROVIDER_ICON[link.provider] || '🔗' }),
+          el('span', { class: `doc-badge provider-${link.provider}`, title: PROVIDER_NAME[link.provider], text: PROVIDER_ICON[link.provider] || 'URL' }),
           el('div', { class: 'doc-meta' }, [
             el('strong', { text: link.title }),
             el('span', { class: 'muted-text', text: `${PROVIDER_NAME[link.provider] || 'Link'} · ${CG.getUser(link.createdBy).name}` }),
@@ -683,15 +802,9 @@
           el('button', {
             type: 'button',
             class: 'btn btn-danger btn-sm',
-            style: 'padding:0 5px;',
-            text: '×',
-            onclick: async () => {
-              try {
-                await api(`/api/links/${link.id}`, { method: 'DELETE' });
-              } catch (err) {
-                showToast(err.message);
-              }
-            },
+            icon: 'close',
+            title: 'Delete',
+            onclick: () => CG.deleteWithUndo(link.id, `/api/links/${link.id}`, 'Link deleted'),
           }),
         ])
       );
@@ -705,7 +818,7 @@
         el('div', { class: 'modal-card embed-card' }, [
           el('div', { class: 'card-header' }, [el('strong', { id: 'embed-title' }), el('button', { type: 'button', class: 'btn btn-ghost btn-sm', text: '✕', onclick: () => dlg.close() })]),
           el('iframe', { id: 'embed-frame', title: 'Preview', referrerpolicy: 'no-referrer', sandbox: 'allow-scripts allow-same-origin allow-popups allow-forms' }),
-          el('p', { class: 'muted-text', text: 'If the preview stays blank, the file is not shared publicly — use “Open” instead.' }),
+          el('p', { class: 'muted-text', text: 'Preview unavailable if private; use Open.' }),
         ]),
       ]);
       document.body.appendChild(dlg);
@@ -729,10 +842,11 @@
     $('#editor-title').addEventListener('input', () => scheduleSave(900));
     $('#editor-present-btn').addEventListener('click', startPresent);
     $('#editor-delete-btn').addEventListener('click', async () => {
-      if (!current || !confirm(`Delete "${current.title}" for everyone?`)) return;
+      if (!current || !(await CGUI.confirm({ title: `Delete “${current.title}”?`, message: 'It’s removed for everyone. This can’t be undone.', confirmLabel: 'Delete', danger: true }))) return;
       try {
         await api(`/api/files/${current.id}`, { method: 'DELETE' });
         dirty = false;
+        hideConflict();
         dirtySlides.clear();
         await closeEditor();
       } catch (err) {
@@ -747,7 +861,7 @@
       try {
         const btn = $('#editor-agent-btn');
         btn.disabled = true;
-        btn.textContent = '🤖 Working…';
+        btn.textContent = 'Working…';
         const result = await api(`/api/agents/${agentId}/edit`, { method: 'POST', body: JSON.stringify({ fileId: current.id }) });
         if (current.kind === 'doc') applyRemoteDoc(result.file);
         else {
@@ -761,7 +875,7 @@
         showToast(err.message);
       } finally {
         $('#editor-agent-btn').disabled = false;
-        $('#editor-agent-btn').textContent = '🤖 Ask agent';
+        $('#editor-agent-btn').textContent = 'Ask agent';
       }
     });
     $('#editor-take-theirs').addEventListener('click', () => {
@@ -773,10 +887,32 @@
       }
     });
     $('#editor-keep-mine').addEventListener('click', () => {
-      pendingRemote = null;
-      $('#editor-conflict').classList.add('hidden');
+      if (!pendingRemote) return;
+      current.version = pendingRemote.version;
+      keepPrevious = true;
+      hideConflict();
       scheduleSave(50);
+      showToast('Using yours. Theirs is kept in History.');
     });
+    $('#editor-keep-both').addEventListener('click', async () => {
+      if (!pendingRemote) return;
+      const btn = $('#editor-keep-both');
+      btn.disabled = true;
+      try {
+        const title = `${$('#editor-title').value.slice(0, 125)} (my copy)`;
+        await api('/api/files', { method: 'POST', body: JSON.stringify({ kind: 'doc', title, html: $('#doc-page').innerHTML, projectId: current.projectId }) });
+        dirty = false;
+        clearTimeout(saveTimer);
+        applyRemoteDoc(pendingRemote);
+        setSaveState('Saved');
+        showToast(`Yours is saved as “${title}”`);
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    bindHistory();
     bindDocToolbar();
     bindDeckEditor();
     $('#present-prev').addEventListener('click', () => stepPresent(-1));
@@ -794,8 +930,10 @@
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && current && $('#present-overlay').classList.contains('hidden') && !document.querySelector('dialog[open]')) closeEditor();
     });
-    window.addEventListener('beforeunload', () => {
-      if (current && dirty) flushSave();
+    window.addEventListener('beforeunload', (e) => {
+      if (!current || !dirty) return;
+      flushSave();
+      e.preventDefault(); // the browser asks before throwing away unsaved text
     });
     $('#link-form').addEventListener('submit', async (e) => {
       e.preventDefault();

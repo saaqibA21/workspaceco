@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test tests",
+    "recovery-code": "node scripts/recovery-code.js",
     "audit": "npm audit --omit=dev"
   },
   "license": "MIT",

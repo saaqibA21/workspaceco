@@ -35,12 +35,18 @@
     const body = $('#meeting-widget-body');
     if (!body) return;
     meeting = CG.state.meeting ?? meeting;
+    // Keep a half-typed title or link when a teammate's change re-renders the panel
+    const drafts = Array.from(body.querySelectorAll('.meeting-start-form input'), (i) => i.value);
+    const focusedIndex = Array.from(body.querySelectorAll('.meeting-start-form input')).indexOf(document.activeElement);
     body.innerHTML = '';
     $('#meeting-live-pill').classList.toggle('hidden', !meeting);
     if (!meeting) {
-      const title = el('input', { type: 'text', maxlength: 120, placeholder: 'Meeting title, e.g. Daily standup' });
-      const link = el('input', { type: 'url', placeholder: 'Google Meet link (optional)' });
+      const title = el('input', { type: 'text', maxlength: 120, placeholder: 'Meeting title', 'aria-label': 'Meeting title' });
+      const link = el('input', { type: 'url', placeholder: 'Google Meet link (optional)', 'aria-label': 'Google Meet link' });
+      title.value = drafts[0] || '';
+      link.value = drafts[1] || '';
       body.append(
+        el('p', { class: 'meeting-lead', text: 'Start a call and everyone in this workspace can join from here.' }),
         el(
           'form',
           {
@@ -59,9 +65,10 @@
               }
             },
           },
-          [title, link, el('button', { type: 'submit', class: 'btn btn-accent btn-sm', text: '🎥 Start meeting (you organise)' })]
+          [title, link, el('button', { type: 'submit', class: 'btn btn-accent btn-sm', text: 'Start meeting' })]
         )
       );
+      [title, link][focusedIndex]?.focus({ preventScroll: true });
       const history = (CG.state.meetings || []).slice(0, 3);
       if (history.length) {
         body.appendChild(el('div', { class: 'cal-day-label', text: 'Recent meetings' }));
@@ -95,7 +102,7 @@
         el('div', { class: 'btn-row' }, [
           inCall
             ? el('button', { type: 'button', class: 'btn btn-accent btn-sm', text: 'Return to call', onclick: () => showCall(true) })
-            : el('button', { type: 'button', class: 'btn btn-accent btn-sm', text: '🎥 Join', onclick: () => joinCall() }),
+            : el('button', { type: 'button', class: 'btn btn-accent btn-sm', text: 'Join', onclick: () => joinCall() }),
           meeting.meetLink ? el('a', { class: 'btn btn-secondary btn-sm', href: meeting.meetLink, target: '_blank', rel: 'noopener noreferrer', text: 'Google Meet' }) : null,
           isOrganizer
             ? el('button', {
@@ -103,7 +110,7 @@
                 class: 'btn btn-ghost btn-sm',
                 text: meeting.meetLink ? 'Change Meet link' : '+ Meet link',
                 onclick: async () => {
-                  const v = prompt('Google Meet link (leave empty to remove)', meeting.meetLink || 'https://meet.google.com/');
+                  const v = await CGUI.prompt({ title: 'Google Meet link', message: 'Leave it empty to remove the link.', value: meeting.meetLink || 'https://meet.google.com/' });
                   if (v === null) return;
                   try {
                     await api('/api/meeting', { method: 'PATCH', body: JSON.stringify({ meetLink: v.trim() === 'https://meet.google.com/' ? '' : v.trim() }) });
@@ -121,7 +128,7 @@
 
   function avatarEl(userId, agent = false) {
     const u = CG.getUser(userId);
-    return el('span', { class: `mini-avatar sm ${agent ? 'is-agent' : ''}`, style: `background:${u.color}`, title: `${u.name}${agent ? ' (AI agent)' : ''}`, text: agent ? '🤖' : u.name.slice(0, 2).toUpperCase() });
+    return el('span', { class: `mini-avatar sm ${agent ? 'is-agent' : ''}`, style: `background:${u.color}`, title: `${u.name}${agent ? ' (AI agent)' : ''}`, text: agent ? 'AI' : u.name.slice(0, 2).toUpperCase() });
   }
 
   function elapsed(iso) {
@@ -178,7 +185,7 @@
   }
 
   async function endMeeting() {
-    if (!confirm('End the meeting for everyone? Any AI agent in the call will post notes.')) return;
+    if (!(await CGUI.confirm({ title: 'End the meeting for everyone?', message: 'Any AI agent in the call posts its notes first.', confirmLabel: 'End meeting', danger: true }))) return;
     try {
       await api('/api/meeting/end', { method: 'POST', body: '{}' });
     } catch (err) {
@@ -393,13 +400,13 @@
     const t = el('div', { class: `call-tile ${screen ? 'is-screen' : ''} ${agent ? 'is-agent' : ''}` });
     if (hasVideo && (cam || screen || !isMe)) t.appendChild(videoFor(key, stream, muted));
     else {
-      t.appendChild(el('div', { class: 'call-avatar', style: `background:${u.color}`, text: agent ? '🤖' : u.name.slice(0, 2).toUpperCase() }));
+      t.appendChild(el('div', { class: 'call-avatar', style: `background:${u.color}`, text: agent ? 'AI' : u.name.slice(0, 2).toUpperCase() }));
       if (stream && !isMe) t.appendChild(videoFor(key, stream, muted)).classList.add('audio-only'); // keeps remote audio playing
     }
     t.appendChild(
       el('div', { class: 'call-name' }, [
-        el('span', { text: `${u.name}${isMe ? ' (you)' : ''}${agent ? ' · AI agent (simulated), taking notes' : ''}` }),
-        agent ? null : el('span', { class: 'call-flags', text: `${mic ? '🎙️' : '🔇'}${screen ? ' 🖥️' : ''}` }),
+        el('span', { text: `${u.name}${isMe ? ' (you)' : ''}${agent ? ' · AI agent' : ''}` }),
+        agent ? null : el('span', { class: 'call-flags', text: `${mic ? 'Mic' : 'Muted'}${screen ? ' Screen' : ''}` }),
       ])
     );
     if (agent) {
@@ -426,17 +433,17 @@
     const isOrganizer = meeting.organizerId === CG.activeUserId || CG.isOwner;
     $('#call-end-btn').classList.toggle('hidden', !isOrganizer);
     $('#call-mic-btn').classList.toggle('off', !micTrack?.enabled);
-    $('#call-mic-btn').textContent = micTrack?.enabled ? '🎙️ Mute' : '🔇 Unmute';
+    $('#call-mic-btn').textContent = micTrack?.enabled ? 'Mute' : 'Unmute';
     $('#call-cam-btn').classList.toggle('off', !camTrack);
-    $('#call-cam-btn').textContent = camTrack ? '📷 Camera off' : '📷 Camera on';
+    $('#call-cam-btn').textContent = camTrack ? 'Camera off' : 'Camera on';
     $('#call-screen-btn').classList.toggle('active', Boolean(screenTrack));
-    $('#call-screen-btn').textContent = screenTrack ? '🛑 Stop sharing' : '🖥️ Share screen';
+    $('#call-screen-btn').textContent = screenTrack ? 'Stop sharing' : 'Share screen';
 
     const agentSel = $('#call-agent-select');
     const available = CG.state.users.filter((u) => u.isAgent && !meeting.agentIds.includes(u.id));
     agentSel.innerHTML = '';
     if (!available.length) agentSel.appendChild(el('option', { value: '', text: 'No agents to invite' }));
-    for (const a of available) agentSel.appendChild(el('option', { value: a.id, text: `🤖 ${a.name}` }));
+    for (const a of available) agentSel.appendChild(el('option', { value: a.id, text: a.name }));
     $('#call-agent-btn').disabled = !available.length;
 
     const grid = $('#call-grid');

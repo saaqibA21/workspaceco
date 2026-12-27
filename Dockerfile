@@ -11,6 +11,7 @@ RUN npm ci --omit=dev && npm cache clean --force
 
 COPY server.js ./
 COPY lib ./lib
+COPY scripts ./scripts
 COPY public ./public
 
 # Data (accounts, workspaces, uploads) lives outside the image so it survives redeploys

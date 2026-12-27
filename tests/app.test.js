@@ -785,3 +785,16 @@ test('Production hardening: headers, CSRF, rate limits, safe uploads, health', a
     await ctx.cleanup();
   }
 });
+
+test('Page only loads scripts and styles that exist and that its own security policy allows', async () => {
+  const publicDir = path.join(__dirname, '..', 'public');
+  const html = await fs.readFile(path.join(publicDir, 'index.html'), 'utf8');
+  const assets = [...html.matchAll(/<(?:script|link|img)\b[^>]*?\s(?:src|href)="([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(assets.includes('/ui.js') && assets.includes('/design.css') && assets.includes('/desk.js'));
+  for (const asset of assets) {
+    assert.ok(asset.startsWith('/') && !asset.startsWith('//'), `${asset} is on another site, which the page policy blocks`);
+    await assert.doesNotReject(fs.access(path.join(publicDir, asset)), `${asset} is missing`);
+  }
+  const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(new Set(ids).size, ids.length, 'ids must be unique');
+});

@@ -152,6 +152,7 @@ function createApp({ dataDir, publicDir }) {
     loginIp: new security.RateLimiter({ limit: 30, windowMs: 15 * 60 * 1000 }),
     loginAccount: new security.RateLimiter({ limit: 8, windowMs: 15 * 60 * 1000 }),
     register: new security.RateLimiter({ limit: 10, windowMs: 60 * 60 * 1000 }),
+    recovery: new security.RateLimiter({ limit: 8, windowMs: 15 * 60 * 1000 }),
     invite: new security.RateLimiter({ limit: 20, windowMs: 15 * 60 * 1000 }),
     api: new security.RateLimiter({ limit: Number(process.env.API_RATE_LIMIT_PER_MINUTE) || 3000, windowMs: 60 * 1000 }),
   };
@@ -210,6 +211,15 @@ function createApp({ dataDir, publicDir }) {
     return Array.from(online);
   }
 
+  // Which object on the desk each person has open: userId -> panel id
+  function getPlaces(workspaceId) {
+    const places = {};
+    for (const info of channel(workspaceId).presence.values()) {
+      if (info.userId && info.place) places[info.userId] = info.place;
+    }
+    return places;
+  }
+
   function broadcastTo(workspaceId, eventName, payload) {
     const data = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
     const { clients } = channel(workspaceId);
@@ -222,9 +232,28 @@ function createApp({ dataDir, publicDir }) {
     }
   }
 
+  // Stop live updates for people who were removed or logged out elsewhere
+  const streamOwners = new WeakMap(); // SSE response -> { accountId, token, userId }
+  function closeStreams(matches, onlyWorkspaceId) {
+    for (const [workspaceId, { clients }] of channels) {
+      if (onlyWorkspaceId && workspaceId !== onlyWorkspaceId) continue;
+      for (const res of clients) {
+        if (!matches(streamOwners.get(res) || {})) continue;
+        clients.delete(res);
+        res.end();
+      }
+    }
+  }
+
+  function sendToUser(workspaceId, userId, eventName, payload) {
+    for (const res of channel(workspaceId).clients) {
+      if (streamOwners.get(res)?.userId === userId) res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+    }
+  }
+
   async function broadcastSyncFor(workspaceId) {
     const ws = await getStore(workspaceId);
-    broadcastTo(workspaceId, 'sync', { ...ws.getPublicSnapshot(), meeting: publicMeeting(workspaceId), onlineUserIds: getOnlineUserIds(workspaceId) });
+    broadcastTo(workspaceId, 'sync', { ...ws.getPublicSnapshot(), meeting: publicMeeting(workspaceId), onlineUserIds: getOnlineUserIds(workspaceId), places: getPlaces(workspaceId) });
   }
 
   function sendToClient(workspaceId, clientId, eventName, payload) {
@@ -308,7 +337,7 @@ function createApp({ dataDir, publicDir }) {
     if (req.method === 'POST' && pathname === '/api/auth/register') {
       limit(limits.register, security.clientIp(req), 'sign-ups from this network');
       const body = await readJsonBody(req, 64 * 1024);
-      const account = await auth.register(body);
+      const { recoveryCode, ...account } = await auth.register(body);
       // The very first person to sign up becomes owner of the existing (pre-login) workspace
       const legacy = auth.unclaimedLegacyWorkspace();
       if (legacy) {
@@ -320,7 +349,37 @@ function createApp({ dataDir, publicDir }) {
         if (invited) await joinWorkspace(invited.id, account);
       }
       await startSession(req, res, account);
-      sendJson(res, 201, mePayload(account.id, null));
+      sendJson(res, 201, { ...mePayload(account.id, null), recoveryCode });
+      return true;
+    }
+
+    // Forgot password: the recovery code stands in for the password, once
+    if (req.method === 'POST' && pathname === '/api/auth/reset') {
+      const body = await readJsonBody(req, 64 * 1024);
+      const accountKey = String(body.email || '').trim().toLowerCase();
+      limit(limits.loginIp, security.clientIp(req), 'login attempts');
+      limit(limits.recovery, accountKey, 'recovery attempts for this account');
+      const { recoveryCode, ...account } = await auth.resetPassword(body);
+      limits.recovery.reset(accountKey);
+      limits.loginAccount.reset(accountKey);
+      closeStreams((s) => s.accountId === account.id);
+      await startSession(req, res, account);
+      sendJson(res, 200, { ...mePayload(account.id, null), recoveryCode });
+      return true;
+    }
+
+    if (req.method === 'POST' && (pathname === '/api/auth/password' || pathname === '/api/auth/recovery-code')) {
+      if (!session) throw Object.assign(new Error('Please log in'), { statusCode: 401 });
+      const body = await readJsonBody(req, 64 * 1024);
+      limit(limits.recovery, session.accountId, 'password attempts');
+      if (pathname === '/api/auth/password') {
+        await auth.changePassword(session.accountId, body, token);
+        closeStreams((s) => s.accountId === session.accountId && s.token !== token);
+        sendJson(res, 200, { ok: true });
+      } else {
+        sendJson(res, 200, { recoveryCode: await auth.createRecoveryCode(session.accountId, body.password) });
+      }
+      limits.recovery.reset(session.accountId);
       return true;
     }
 
@@ -353,7 +412,7 @@ function createApp({ dataDir, publicDir }) {
       const body = await readJsonBody(req, 64 * 1024);
       const created = await auth.createWorkspace(account.id, body.name);
       const ws = await getStore(created.id, () =>
-        createBlankWorkspaceData({ name: created.name, owner: { name: account.name, color: account.color, accountId: account.id } })
+        createBlankWorkspaceData({ name: created.name, currency: String(body.currency || ''), owner: { name: account.name, color: account.color, accountId: account.id } })
       );
       const ownerUser = ws.getSnapshot().users.find((u) => u.accountId === account.id);
       await auth.addMember(created.id, account.id, ownerUser.id);
@@ -387,6 +446,7 @@ function createApp({ dataDir, publicDir }) {
       }
       if (req.method === 'DELETE' && ownerRoute[3]) {
         await auth.removeMember(target.id, ownerRoute[3]);
+        closeStreams((s) => s.accountId === ownerRoute[3], target.id);
         sendJson(res, 200, mePayload(account.id, session));
         return true;
       }
@@ -530,16 +590,25 @@ function createApp({ dataDir, publicDir }) {
       const actorId = membership.member.userId;
       const isOwner = membership.workspace.ownerAccountId === session.accountId;
       const broadcast = (eventName, payload) => broadcastTo(workspaceId, eventName, payload);
-      const broadcastSync = () =>
+      const broadcastSync = () => {
+        for (const alert of store.takeNewAlerts()) sendToUser(workspaceId, alert.userId, 'alert', { alert });
         broadcastTo(workspaceId, 'sync', {
           ...store.getPublicSnapshot(),
           meeting: publicMeeting(workspaceId),
           onlineUserIds: getOnlineUserIds(workspaceId),
+          places: getPlaces(workspaceId),
         });
+      };
       const { clients: sseClients, presence: activePresence, clientsById } = channel(workspaceId);
       const ch = channel(workspaceId);
       const fileUpdate = (file, extra = {}) =>
         broadcast('file_update', { file: { ...file }, updatedBy: actorId, ...extra });
+
+      // Who may delete: whoever added it, or the owner. Money and books also need that to be edited.
+      const managed = pathname.match(/^\/api\/(notes|todos|images|documents|links|reels|schedule|accounts|books|projects|files|discussions)\/([^/]+)$/);
+      if (managed && (req.method === 'DELETE' || (req.method === 'PATCH' && managed[1] === 'accounts'))) {
+        store.assertCanManage(managed[1], managed[2], actorId, isOwner);
+      }
 
       // Call settings for the browser (STUN/TURN servers)
       if (req.method === 'GET' && pathname === '/api/config') {
@@ -557,10 +626,11 @@ function createApp({ dataDir, publicDir }) {
         });
         res.write(': connected\n\n');
         sseClients.add(res);
+        streamOwners.set(res, { accountId: session.accountId, token, userId: actorId });
         if (clientId) clientsById.set(clientId, res);
         if (clientId) {
           activePresence.set(clientId, { clientId, userId: actorId, lastSeen: Date.now() });
-          broadcast('presence', { onlineUserIds: getOnlineUserIds(workspaceId) });
+          broadcast('presence', { onlineUserIds: getOnlineUserIds(workspaceId), places: getPlaces(workspaceId) });
         }
 
         const heartbeat = setInterval(() => {
@@ -580,9 +650,22 @@ function createApp({ dataDir, publicDir }) {
           }
           if (clientId) {
             activePresence.delete(clientId);
-            broadcast('presence', { onlineUserIds: getOnlineUserIds(workspaceId) });
+            broadcast('presence', { onlineUserIds: getOnlineUserIds(workspaceId), places: getPlaces(workspaceId) });
           }
         });
+        return;
+      }
+
+      // My alerts: mentions, replies, to-dos given to me, reviews
+      if (req.method === 'GET' && pathname === '/api/alerts') {
+        sendJson(res, 200, { alerts: store.alertsFor(actorId) });
+        return;
+      }
+      if (req.method === 'POST' && pathname === '/api/alerts/read') {
+        const body = await readJsonBody(req);
+        const alerts = await store.readAlerts(actorId, body.ids);
+        sendToUser(workspaceId, actorId, 'alerts_read', { alerts }); // my other devices
+        sendJson(res, 200, { alerts });
         return;
       }
 
@@ -590,9 +673,9 @@ function createApp({ dataDir, publicDir }) {
       if (req.method === 'POST' && pathname === '/api/presence') {
         const body = await readJsonBody(req);
         if (body.clientId) {
-          activePresence.set(String(body.clientId), { clientId: String(body.clientId), userId: actorId, lastSeen: Date.now() });
+          activePresence.set(String(body.clientId), { clientId: String(body.clientId), userId: actorId, lastSeen: Date.now(), place: /^[a-z]{2,20}$/.test(body.place || '') ? body.place : '' });
           const onlineUserIds = getOnlineUserIds(workspaceId);
-          broadcast('presence', { onlineUserIds });
+          broadcast('presence', { onlineUserIds, places: getPlaces(workspaceId) });
           sendJson(res, 200, { onlineUserIds });
           return;
         }
@@ -607,12 +690,14 @@ function createApp({ dataDir, publicDir }) {
           meeting: publicMeeting(workspaceId),
           me: { userId: actorId, workspaceId, role: isOwner ? 'owner' : 'member' },
           onlineUserIds: getOnlineUserIds(workspaceId),
+          places: getPlaces(workspaceId),
         });
         return;
       }
 
       // Workspace settings
       if (req.method === 'PATCH' && pathname === '/api/workspace') {
+        if (!isOwner) throw Object.assign(new Error('Only the workspace owner can change these settings'), { statusCode: 403 });
         const body = await readJsonBody(req);
         const workspace = await store.updateWorkspaceSettings(body, actorId);
         if (body.name) await auth.renameWorkspace(workspaceId, body.name);
@@ -627,6 +712,14 @@ function createApp({ dataDir, publicDir }) {
         const project = await store.createProject(body, actorId);
         broadcastSync();
         sendJson(res, 201, { project });
+        return;
+      }
+
+      const restoreMatch = pathname.match(/^\/api\/projects\/([^/]+)\/restore$/);
+      if (restoreMatch && req.method === 'POST') {
+        const project = await store.restoreProject(restoreMatch[1], actorId, { isOwner });
+        broadcastSync();
+        sendJson(res, 200, { project });
         return;
       }
 
@@ -878,8 +971,14 @@ function createApp({ dataDir, publicDir }) {
       }
 
       const schMatch = pathname.match(/^\/api\/schedule\/([^/]+)$/);
+      if (schMatch && req.method === 'PATCH') {
+        const item = await store.updateScheduleItem(schMatch[1], await readJsonBody(req), actorId);
+        broadcastSync();
+        sendJson(res, 200, { item });
+        return;
+      }
       if (schMatch && req.method === 'DELETE') {
-        const deleted = await store.deleteScheduleItem(schMatch[1], actorId);
+        const deleted = await store.deleteScheduleItem(schMatch[1], actorId, { only: url.searchParams.get('only') || '', from: url.searchParams.get('from') || '' });
         broadcastSync();
         sendJson(res, 200, deleted);
         return;
@@ -1018,6 +1117,22 @@ function createApp({ dataDir, publicDir }) {
         }
       }
 
+      const versionMatch = pathname.match(/^\/api\/files\/([^/]+)\/versions(?:\/([^/]+)(\/restore)?)?$/);
+      if (versionMatch) {
+        const [, fileId, versionId, restore] = versionMatch;
+        if (req.method === 'GET' && !restore) {
+          sendJson(res, 200, versionId ? { version: store.getFileVersion(fileId, versionId) } : { versions: store.listFileVersions(fileId) });
+          return;
+        }
+        if (req.method === 'POST' && restore) {
+          const file = await store.restoreFileVersion(fileId, versionId, actorId);
+          fileUpdate(file);
+          broadcastSync();
+          sendJson(res, 200, { file });
+          return;
+        }
+      }
+
       const fileMatch = pathname.match(/^\/api\/files\/([^/]+)$/);
       if (fileMatch) {
         if (req.method === 'GET') {
@@ -1027,6 +1142,10 @@ function createApp({ dataDir, publicDir }) {
         if (req.method === 'PATCH') {
           const body = await readJsonBody(req, 2 * 1024 * 1024);
           const { file, conflict } = await store.updateFile(fileMatch[1], body, actorId);
+          if (conflict) {
+            sendJson(res, 409, { error: 'Someone else changed this document. Choose which version to keep.', conflict, file });
+            return;
+          }
           fileUpdate(file, { clientId: body.clientId || '' });
           broadcastSync();
           sendJson(res, 200, { file, conflict });

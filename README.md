@@ -73,6 +73,29 @@ Everything lives in `DATA_DIR`:
 
 Back up the whole folder regularly. Saves are written atomically (temp file, then rename), so copying it while the app runs is safe.
 
+### Forgotten passwords
+
+Everyone gets a recovery code when they sign up, and can make a new one under **Password & recovery** in the account menu. With it, **Forgot password?** on the login screen sets a new password. No email is sent.
+
+If someone loses both, whoever runs the server can issue a new code. Stop Common Ground first, because it keeps accounts in memory, then run this with the same `DATA_DIR` and start it again:
+
+```bash
+npm run recovery-code -- person@example.com
+```
+
+## Who can do what
+
+- Events and to-dos can repeat. Finishing a repeating to-do adds the next one; an event in a series can be changed or deleted alone.
+- The bell shows when someone mentions you with `@name`, replies, gives you a to-do or reviews your work. **My work** in To-dos lists what's yours in every project.
+- On the desk, the standing books are projects, the plant grows as to-dos get finished, and the cup starts a focus session.
+- Everyone in a workspace can add things and work on shared notes, to-dos, documents and boards.
+- You can delete what you added. The owner can delete anything.
+- Account book entries can be changed only by the person who added them or the owner.
+- Only the author can reword a message, and it is then marked "Edited".
+- Workspace settings, invites and members belong to the owner.
+- A deleted project is put away with everything in it, and can be restored from the **+** (new project) dialog. Its money stays in the account books.
+- Documents and slides keep earlier versions under **History**.
+
 ## Security
 
 - Passwords are hashed with scrypt. Sessions use an HttpOnly, SameSite=Lax cookie (Secure over HTTPS), and only a hash of the session token is stored.

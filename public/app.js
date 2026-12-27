@@ -32,19 +32,21 @@
   let activeProjectId = localStorage.getItem('cg_project_id') || '';
   let activeBookId = localStorage.getItem('cg_book_id') || '';
   let activePool = localStorage.getItem('cg_pool') || 'images';
-  let selectedDate = new Date().toISOString().slice(0, 10);
+  let selectedDate = isoDate(new Date());
   let todoFilter = 'all';
   let notesProjectOnly = true;
   let accountsProjectOnly = false;
   let reelsOpen = false;
   let applyingRemoteReelSync = false;
   let loadedReelKey = '';
+  let bookCoverOpen = sessionStorage.getItem('cg_book_open') === '1';
   let bookPage = 1;
   const BOOK_PAGE_SIZE = 6;
 
   let replyToId = '';
   let attachedImageId = '';
   let eventSource = null;
+  let connPillTimer = null;
 
   // Whiteboard drawing state
   let wbTool = 'pen';
@@ -54,15 +56,43 @@
   let wbPenPoints = [];
 
   // Layout rearrange state
+  const WIDGET_LABELS = {
+    stickies: 'Notes',
+    pool: 'Files',
+    files: 'Docs & Slides',
+    todos: 'To-dos',
+    whiteboard: 'Whiteboard',
+    workflow: 'Workflow',
+    discussion: 'Discussion',
+    kpis: 'Overview & Team',
+    book: 'Account Book',
+    meeting: 'Meetings',
+    schedule: 'Calendar',
+  };
+  const WIDGET_ICONS = {
+    stickies: 'note',
+    pool: 'folder',
+    files: 'doc',
+    todos: 'todo',
+    whiteboard: 'board',
+    workflow: 'flow',
+    discussion: 'chat',
+    kpis: 'chart',
+    book: 'book',
+    meeting: 'video',
+    schedule: 'calendar',
+  };
+
   const DEFAULT_LAYOUT = {
     freeMode: false,
     columns: {
-      left: ['stickies', 'files', 'pool', 'todos'],
-      center: ['whiteboard', 'workflow', 'discussion', 'kpis'],
-      right: ['meeting', 'book', 'schedule'],
+      left: ['todos', 'stickies', 'files', 'pool'],
+      center: ['kpis', 'whiteboard', 'discussion', 'workflow'],
+      right: ['schedule', 'book', 'meeting'],
     },
     sizes: {},
     freeRects: {},
+    hiddenWidgets: [],
   };
 
   let layoutState = (() => {
@@ -70,7 +100,9 @@
       const raw = localStorage.getItem('cg_layout_v5');
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && parsed.columns) return parsed;
+        if (parsed && parsed.columns) {
+          return { ...structuredClone(DEFAULT_LAYOUT), ...parsed };
+        }
       }
     } catch {}
     return structuredClone(DEFAULT_LAYOUT);
@@ -84,6 +116,7 @@
     for (const [k, v] of Object.entries(attrs)) {
       if (k === 'class') node.className = v;
       else if (k === 'text') node.textContent = v;
+      else if (k === 'icon') continue;
       else if (k.startsWith('on') && typeof v === 'function') {
         node.addEventListener(k.slice(2).toLowerCase(), v);
       } else if (v !== undefined && v !== null) {
@@ -94,18 +127,124 @@
       if (child === null || child === undefined) continue;
       node.appendChild(typeof child === 'string' ? document.createTextNode(child) : child);
     }
+    if (attrs.icon) {
+      node.prepend(CGUI.icon(attrs.icon, 16));
+      if (!attrs.text && attrs.title) node.setAttribute('aria-label', attrs.title);
+    }
     return node;
   }
 
-  function showToast(message) {
-    const box = $('#toast-container');
-    const toast = el('div', { class: 'toast', text: message });
-    box.appendChild(toast);
-    setTimeout(() => toast.remove(), 3200);
+  function showToast(message, options) {
+    return CGUI.toast(message, options);
   }
+
+  // =====================================================
+  // DELETE WITH UNDO: the item disappears at once, the server is told after the undo window
+  // =====================================================
+  const UNDO_MS = 5000;
+  const UNDOABLE_LISTS = ['notes', 'todos', 'images', 'documents', 'reels', 'links', 'discussions', 'schedule', 'accounts'];
+  const pendingDeletes = new Map(); // id -> { url, headers, timer }
+  const hiddenIds = new Set();
+  let serverState = null;
+
+  function withoutHidden(source) {
+    if (!hiddenIds.size) return source;
+    const next = { ...source };
+    for (const key of UNDOABLE_LISTS) {
+      if (Array.isArray(next[key])) next[key] = next[key].filter((item) => !hiddenIds.has(item.id));
+    }
+    return next;
+  }
+
+  function reapplyState() {
+    if (!serverState) return;
+    // Live presence and playback arrive outside full syncs, so keep the newest values
+    const { onlineUserIds, reelStates, meeting } = state;
+    applyState({ ...serverState, onlineUserIds, reelStates, meeting });
+  }
+
+  // Same rule as the server: your own things, things made by an agent you added, or anything if you're the owner
+  function canManage(item) {
+    const madeBy = item?.createdBy || item?.userId || '';
+    const isOwner = getActiveWorkspaceInfo()?.role === 'owner';
+    return isOwner || madeBy === activeUserId || state.users.find((u) => u.id === madeBy)?.agent?.addedBy === activeUserId;
+  }
+
+  function deleteWithUndo(id, url, message) {
+    if (hiddenIds.has(id)) return;
+    const item = UNDOABLE_LISTS.flatMap((key) => state[key] || []).find((x) => x.id === id);
+    if (item && !canManage(item)) {
+      showToast('Only the person who added this or the workspace owner can delete it');
+      return;
+    }
+    hiddenIds.add(id);
+    pendingDeletes.set(id, { url, headers: uploadHeaders(), timer: setTimeout(() => commitDelete(id), UNDO_MS) });
+    reapplyState();
+    showToast(message, {
+      actionLabel: 'Undo',
+      duration: UNDO_MS - 200,
+      onAction: () => {
+        const pending = pendingDeletes.get(id);
+        if (!pending) return;
+        clearTimeout(pending.timer);
+        pendingDeletes.delete(id);
+        hiddenIds.delete(id);
+        reapplyState();
+      },
+    });
+  }
+
+  async function commitDelete(id) {
+    const pending = pendingDeletes.get(id);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pendingDeletes.delete(id);
+    try {
+      await api(pending.url, { method: 'DELETE', headers: pending.headers, keepalive: true });
+    } catch (err) {
+      hiddenIds.delete(id);
+      reapplyState();
+      showToast(err.message);
+    }
+  }
+
+  // Leaving the page counts as "didn't undo"
+  window.addEventListener('pagehide', () => {
+    for (const id of Array.from(pendingDeletes.keys())) commitDelete(id);
+  });
 
   function getUser(id) {
     return state.users.find((u) => u.id === id) || { id: id || 'system', name: 'System', color: '#6b7280', role: '' };
+  }
+
+  async function restoreProject(id) {
+    try {
+      const { project } = await api(`/api/projects/${id}/restore`, { method: 'POST' });
+      if ($('#project-modal').open) $('#project-modal').close();
+      // The live update can arrive after this answer, so make sure the project is there to switch to
+      if (!state.projects.some((p) => p.id === project.id)) applyState(await api('/api/state', { method: 'GET' }));
+      switchProject(project.id);
+      showToast(`“${project.name}” is back`);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  function renderDeletedProjects(show) {
+    const mine = (state.deletedProjects || []).filter((p) => canManage(p) || p.deletedBy === activeUserId);
+    $('#deleted-projects').classList.toggle('hidden', !show || !mine.length);
+    $('#deleted-projects-list').replaceChildren(
+      ...mine.map((p) =>
+        el('li', {}, [
+          el('span', { class: 'author-dot', style: `background:${p.color}` }),
+          el('div', {}, [
+            el('strong', { text: p.name }),
+            el('span', { class: 'muted-text', text: `Deleted ${formatRelativeTime(p.deletedAt)} by ${getUser(p.deletedBy).name}` }),
+          ]),
+          el('button', { type: 'button', class: 'btn btn-secondary btn-sm', text: 'Restore', 'aria-label': `Restore ${p.name}`, onclick: () => restoreProject(p.id) }),
+        ])
+      )
+    );
   }
 
   function getActiveProject() {
@@ -139,7 +278,15 @@
     if (diffSec < 60) return `${diffSec}s ago`;
     if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
     if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-    return new Date(iso).toLocaleDateString();
+    return shortDate(new Date(iso));
+  }
+
+  // "9 Dec", with the year only when it isn't this one
+  function shortDate(date) {
+    if (Number.isNaN(date.getTime())) return '';
+    const options = { day: 'numeric', month: 'short' };
+    if (date.getFullYear() !== new Date().getFullYear()) options.year = 'numeric';
+    return date.toLocaleDateString(undefined, options);
   }
 
   function authorBadge(userId) {
@@ -150,19 +297,31 @@
     ]);
   }
 
+  // fetch, with a plain sentence when the server can't be reached
+  async function reach(url, options = {}) {
+    try {
+      return await fetch(url, options);
+    } catch (err) {
+      if (err.name === 'AbortError') throw err;
+      const lost = options.method && options.method !== 'GET' ? ' That wasn’t saved, so try again' : '';
+      const message = navigator.onLine ? `Can’t reach Common Ground.${lost ? `${lost} in a moment.` : ''}` : `You’re offline.${lost ? `${lost} when you’re back.` : ''}`;
+      throw Object.assign(new Error(message), { offline: true });
+    }
+  }
+
   async function api(url, options = {}) {
     const headers = {
       'Content-Type': 'application/json',
       ...(activeWorkspaceId ? { 'X-Workspace-Id': activeWorkspaceId } : {}),
       ...(options.headers || {}),
     };
-    const res = await fetch(url, { ...options, headers });
+    const res = await reach(url, { ...options, headers });
     const data = await res.json().catch(() => ({}));
     if (res.status === 401 && !url.startsWith('/api/auth/')) {
       showAuthScreen('login');
     }
     if (!res.ok) {
-      throw new Error(data.error || `Request failed (${res.status})`);
+      throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status, data });
     }
     return data;
   }
@@ -180,9 +339,16 @@
     authMode = mode;
     $$('.auth-tab').forEach((t) => t.classList.toggle('active', t.dataset.authTab === mode));
     $$('.signup-only').forEach((f) => f.classList.toggle('hidden', mode !== 'signup'));
+    $$('.reset-only').forEach((f) => f.classList.toggle('hidden', mode !== 'reset'));
+    $$('.new-password-only').forEach((f) => f.classList.toggle('hidden', mode === 'login'));
+    $('#auth-recovery').required = mode === 'reset';
+    $('#auth-password-label').textContent = mode === 'reset' ? 'New password' : 'Password';
+    $('#auth-forgot-btn').textContent = mode === 'reset' ? 'Back to log in' : 'Forgot password?';
+    $('#auth-forgot-btn').classList.toggle('hidden', mode === 'signup');
     $('#auth-name').required = mode === 'signup';
-    $('#auth-password').autocomplete = mode === 'signup' ? 'new-password' : 'current-password';
-    $('#auth-submit-btn').textContent = mode === 'signup' ? 'Create account' : 'Log in';
+    $('#auth-password').autocomplete = mode === 'login' ? 'current-password' : 'new-password';
+    $('#auth-submit-btn').textContent = { signup: 'Create account', reset: 'Set new password' }[mode] || 'Log in';
+    $$('.auth-tab').forEach((t) => t.setAttribute('aria-pressed', String(t.dataset.authTab === mode)));
     $('#auth-error').classList.add('hidden');
   }
 
@@ -223,7 +389,7 @@
         const joined = await api('/api/workspaces/join', { method: 'POST', body: JSON.stringify({ code: invite }) });
         me = joined;
         preferredWorkspaceId = joined.workspaceId;
-        showToast('You joined the workspace!');
+        showToast('You joined the workspace');
       } catch (err) {
         showToast(err.message);
       }
@@ -279,6 +445,7 @@
     const pill = $('#workspace-role-pill');
     pill.textContent = info?.role || 'member';
     pill.classList.toggle('owner', info?.role === 'owner');
+    $('#settings-btn').classList.toggle('hidden', info?.role !== 'owner');
   }
 
   function inviteLink(code) {
@@ -317,7 +484,7 @@
                 class: 'btn btn-danger btn-sm',
                 text: 'Remove',
                 onclick: async () => {
-                  if (!confirm(`Remove ${u?.name || m.name} from ${info.name}? They will lose access.`)) return;
+                  if (!(await CGUI.confirm({ title: `Remove ${u?.name || m.name}?`, message: `They lose access to ${info.name} right away.`, confirmLabel: 'Remove', danger: true }))) return;
                   try {
                     me = await api(`/api/workspaces/${info.id}/members/${m.id}`, { method: 'DELETE' });
                     openInviteModal();
@@ -341,13 +508,29 @@
     $('#ws-modal-label').textContent = mode === 'create' ? 'Workspace name' : 'Invite code';
     $('#ws-modal-submit').textContent = mode === 'create' ? 'Create' : 'Join';
     $('#ws-modal-input').value = '';
+    $('#ws-modal-currency-field').classList.toggle('hidden', mode !== 'create');
     $('#ws-modal').showModal();
   }
 
-  async function createOrJoinWorkspace(mode, value) {
+  // The currency most likely in use where this computer is
+  function localCurrency() {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    const region = navigator.language.split('-')[1] || '';
+    const byZone = [[/^Asia\/(Kolkata|Calcutta)$/, 'INR'], [/^Asia\/Karachi$/, 'PKR'], [/^Asia\/Dubai$/, 'AED'], [/^Europe\/London$/, 'GBP'], [/^Australia\//, 'AUD'], [/^America\/(Toronto|Vancouver|Edmonton|Winnipeg|Halifax|Regina|St_Johns|Montreal)$/, 'CAD'], [/^Europe\/(Paris|Berlin|Madrid|Rome|Amsterdam|Brussels|Vienna|Dublin|Lisbon|Athens|Helsinki)$/, 'EUR']];
+    return byZone.find(([re]) => re.test(zone))?.[1] || { IN: 'INR', PK: 'PKR', AE: 'AED', GB: 'GBP', AU: 'AUD', CA: 'CAD', DE: 'EUR', FR: 'EUR', ES: 'EUR', IT: 'EUR', NL: 'EUR', IE: 'EUR' }[region] || 'USD';
+  }
+
+  function fillCurrencies() {
+    for (const pick of $$('.currency-pick')) {
+      pick.replaceChildren(...Array.from($('#setting-ws-currency').options, (o) => o.cloneNode(true)));
+      pick.value = localCurrency();
+    }
+  }
+
+  async function createOrJoinWorkspace(mode, value, currency) {
     const result =
       mode === 'create'
-        ? await api('/api/workspaces', { method: 'POST', body: JSON.stringify({ name: value }) })
+        ? await api('/api/workspaces', { method: 'POST', body: JSON.stringify({ name: value, currency }) })
         : await api('/api/workspaces/join', { method: 'POST', body: JSON.stringify({ code: value }) });
     me = result;
     activeProjectId = '';
@@ -357,7 +540,71 @@
     showToast(mode === 'create' ? `Created "${value}"` : 'Joined the workspace');
   }
 
+  // Shown once: the server keeps only a scrambled copy
+  async function showRecoveryCode(code, replaced = false) {
+    const copy = await CGUI.prompt({
+      title: replaced ? 'Save your new recovery code' : 'Save your recovery code',
+      message: `${replaced ? 'Your old code no longer works. ' : ''}If you forget your password, this is how you get back in. Keep it somewhere safe: we can’t show it again.`,
+      label: 'Recovery code',
+      value: code,
+      readOnly: true,
+      confirmLabel: 'Copy code',
+      cancelLabel: 'I’ve saved it',
+    });
+    if (copy === null) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      showToast('Recovery code copied. Paste it somewhere safe.', { duration: 6000 });
+    } catch {
+      await showRecoveryCode(code, replaced); // the browser refused: keep it on screen to write down
+    }
+  }
+
+  function openSecurityModal() {
+    $('#profile-popover').classList.add('hidden');
+    $('#security-form').reset();
+    $('#security-error').classList.add('hidden');
+    $('#security-recovery-hint').textContent = me.account?.hasRecoveryCode
+      ? 'Lost your code? Enter your current password above to get a new one. The old one stops working.'
+      : 'You don’t have one yet, so a forgotten password would lock you out. Enter your current password above to get one.';
+    $('#security-code-btn').textContent = me.account?.hasRecoveryCode ? 'Get a new code' : 'Get a recovery code';
+    $('#security-modal').showModal();
+  }
+
+  function bindSecurityEvents() {
+    const run = async (work) => {
+      $('#security-error').classList.add('hidden');
+      try {
+        await work();
+      } catch (err) {
+        $('#security-error').textContent = err.message;
+        $('#security-error').classList.remove('hidden');
+      }
+    };
+    $('#security-btn').addEventListener('click', openSecurityModal);
+    $('#close-security-modal').addEventListener('click', () => $('#security-modal').close());
+    $('#security-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      run(async () => {
+        if (!$('#security-new').value) throw new Error('Type a new password');
+        await api('/api/auth/password', { method: 'POST', body: JSON.stringify({ currentPassword: $('#security-current').value, newPassword: $('#security-new').value }) });
+        $('#security-modal').close();
+        showToast('Password changed');
+      });
+    });
+    $('#security-code-btn').addEventListener('click', () => run(async () => {
+      if (!$('#security-current').value) throw new Error('Enter your current password first');
+      const { recoveryCode } = await api('/api/auth/recovery-code', { method: 'POST', body: JSON.stringify({ password: $('#security-current').value }) });
+      const replaced = Boolean(me.account?.hasRecoveryCode);
+      $('#security-modal').close();
+      await showRecoveryCode(recoveryCode, replaced);
+      await refreshMe();
+    }));
+  }
+
   function bindAuthEvents() {
+    bindSecurityEvents();
+    $('#auth-forgot-btn').addEventListener('click', () => setAuthMode(authMode === 'reset' ? 'login' : 'reset'));
     $$('.auth-tab').forEach((t) => t.addEventListener('click', () => setAuthMode(t.dataset.authTab)));
     $('#auth-form').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -371,9 +618,18 @@
           body.name = $('#auth-name').value.trim();
           body.inviteCode = $('#auth-invite').value.trim() || undefined;
         }
-        me = await api(authMode === 'signup' ? '/api/auth/register' : '/api/auth/login', { method: 'POST', body: JSON.stringify(body) });
+        if (authMode === 'reset') {
+          body.newPassword = body.password;
+          delete body.password;
+          body.code = $('#auth-recovery').value;
+        }
+        const url = { signup: '/api/auth/register', reset: '/api/auth/reset' }[authMode] || '/api/auth/login';
+        const { recoveryCode, ...account } = await api(url, { method: 'POST', body: JSON.stringify(body) });
+        me = account;
         if (body.inviteCode && pendingInviteCode()) clearInviteFromUrl();
         $('#auth-password').value = '';
+        $('#auth-recovery').value = '';
+        if (recoveryCode) await showRecoveryCode(recoveryCode, authMode === 'reset');
         await enterApp();
       } catch (err) {
         errEl.textContent = err.message;
@@ -382,13 +638,23 @@
         btn.disabled = false;
       }
     });
+    $('#auth-show-password').addEventListener('click', (e) => {
+      const field = $('#auth-password');
+      const show = field.type === 'password';
+      field.type = show ? 'text' : 'password';
+      e.currentTarget.setAttribute('aria-pressed', String(show));
+      e.currentTarget.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+      e.currentTarget.replaceChildren(CGUI.icon(show ? 'eyeOff' : 'eye', 18));
+      field.focus();
+    });
     const showWsError = (err) => {
       $('#ws-error').textContent = err.message;
       $('#ws-error').classList.remove('hidden');
     };
+    fillCurrencies();
     $('#create-ws-form').addEventListener('submit', async (e) => {
       e.preventDefault();
-      try { await createOrJoinWorkspace('create', $('#create-ws-name').value.trim()); } catch (err) { showWsError(err); }
+      try { await createOrJoinWorkspace('create', $('#create-ws-name').value.trim(), $('#create-ws-currency').value); } catch (err) { showWsError(err); }
     });
     $('#join-ws-form').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -414,7 +680,7 @@
       const value = $('#ws-modal-input').value.trim();
       if (!value) return;
       try {
-        await createOrJoinWorkspace(wsModalMode, value);
+        await createOrJoinWorkspace(wsModalMode, value, $('#ws-modal-currency').value);
         $('#ws-modal').close();
       } catch (err) {
         showToast(err.message);
@@ -427,11 +693,11 @@
         await navigator.clipboard.writeText(link);
         showToast('Invite link copied');
       } catch {
-        prompt('Copy this invite link', link);
+        CGUI.prompt({ title: 'Copy this invite link', value: link, readOnly: true, confirmLabel: 'Done' });
       }
     });
     $('#regen-invite-btn').addEventListener('click', async () => {
-      if (!confirm('Make a new code? The old code and link will stop working.')) return;
+      if (!(await CGUI.confirm({ title: 'Make a new invite code?', message: 'The current code and link stop working.', confirmLabel: 'Make new code' }))) return;
       try {
         await api(`/api/workspaces/${activeWorkspaceId}/invite`, { method: 'POST' });
         await openInviteModal();
@@ -452,7 +718,14 @@
     }
     try {
       me = await api('/api/auth/me', { method: 'GET' });
-    } catch {
+    } catch (err) {
+      if (err.offline) {
+        showAuthScreen('login');
+        $('#auth-error').textContent = `${err.message} Trying again…`;
+        $('#auth-error').classList.remove('hidden');
+        setTimeout(boot, 4000);
+        return;
+      }
       me = { account: null, workspaces: [] };
     }
     if (me.account) await enterApp();
@@ -469,7 +742,8 @@
   }
 
   function applyState(nextState) {
-    state = nextState;
+    serverState = nextState;
+    state = withoutHidden(nextState);
     if (!state.projects.some((p) => p.id === activeProjectId)) {
       activeProjectId = state.projects[0]?.id || '';
       if (activeProjectId) localStorage.setItem('cg_project_id', activeProjectId);
@@ -480,6 +754,22 @@
     }
     renderAll();
   }
+
+  function showConnPill() {
+    clearTimeout(connPillTimer);
+    connPillTimer = setTimeout(() => {
+      $('#conn-pill').textContent = navigator.onLine ? 'Reconnecting…' : 'You’re offline';
+      $('#conn-pill').classList.remove('hidden');
+    }, navigator.onLine ? 1500 : 0); // ignore brief blips
+  }
+
+  // Changes made by others while the connection was down
+  async function catchUp() {
+    try { applyState(await api('/api/state', { method: 'GET' })); } catch {}
+  }
+
+  window.addEventListener('offline', () => { if (eventSource) showConnPill(); });
+  window.addEventListener('online', () => { if (eventSource) { connectEvents(); catchUp(); } });
 
   function connectEvents() {
     if (eventSource) {
@@ -493,9 +783,22 @@
     const txt = $('#live-status-text');
 
 
+    let dropped = false;
     eventSource.onerror = () => {
+      dropped = true;
       dot.classList.remove('connected');
       txt.textContent = 'Reconnecting';
+      showConnPill();
+      // The browser retries a lost connection itself, but gives up when the server answers with an error
+      if (eventSource?.readyState === EventSource.CLOSED) {
+        const closed = eventSource;
+        setTimeout(() => { if (eventSource === closed) { connectEvents(); catchUp(); } }, 5000);
+      }
+    };
+    eventSource.onopen = () => {
+      if (dropped) catchUp();
+      dropped = false;
+      CG.emit('connected');
     };
 
     eventSource.addEventListener('sync', (evt) => {
@@ -508,7 +811,9 @@
       try {
         const data = JSON.parse(evt.data);
         state.onlineUserIds = data.onlineUserIds || [];
+        state.places = data.places || {};
         renderPresence();
+        CG.emit('presence');
       } catch {}
     });
 
@@ -521,8 +826,11 @@
     }
     eventSource.onopen = () => {
       dot.classList.add('connected');
-      txt.textContent = 'Live Sync';
+      txt.textContent = 'Up to date';
+      clearTimeout(connPillTimer);
+      $('#conn-pill').classList.add('hidden');
       CG.emit('connected');
+      if (deskPlace) sendPresenceHeartbeat();
     };
 
     eventSource.addEventListener('reel_sync', (evt) => {
@@ -542,18 +850,19 @@
       try {
         const data = JSON.parse(evt.data);
         if (data.projectId === activeProjectId) {
-          spawnFloatingEmoji(data.emoji || '❤️');
+          spawnFloatingEmoji(data.emoji || 'Like');
         }
       } catch {}
     });
   }
 
+  let deskPlace = '';
   async function sendPresenceHeartbeat() {
     if (!activeUserId) return;
     try {
       await api('/api/presence', {
         method: 'POST',
-        body: JSON.stringify({ clientId }),
+        body: JSON.stringify({ clientId, place: deskPlace }),
       });
     } catch {}
   }
@@ -576,11 +885,29 @@
     renderAll();
   }
 
+  function setBookCoverOpen(isOpen) {
+    bookCoverOpen = Boolean(isOpen);
+    sessionStorage.setItem('cg_book_open', bookCoverOpen ? '1' : '0');
+    const bookEl = $('#ledger-book');
+    if (bookEl) {
+      bookEl.classList.toggle('cover-closed', !bookCoverOpen);
+      bookEl.style.transform = '';
+    }
+    updateToggleAllCoversBtn();
+  }
+
   function switchBook(bookId) {
     activeBookId = bookId;
     localStorage.setItem('cg_book_id', bookId);
     bookPage = 1;
     resetAccountForm();
+    const bookEl = $('#ledger-book');
+    if (bookEl) {
+      bookEl.classList.remove('book-switching');
+      void bookEl.offsetWidth;
+      bookEl.classList.add('book-switching');
+      setTimeout(() => bookEl.classList.remove('book-switching'), 580);
+    }
     renderAccountBook();
   }
 
@@ -589,8 +916,10 @@
     const current = getUser(activeUserId);
     $('#profile-fab-initials').textContent = current.name.slice(0, 2).toUpperCase();
     $('#profile-fab-btn').style.background = current.color || '#242b2e';
-    $('#profile-fab-btn').title = `${current.name} — Workspace Menu`;
+    $('#profile-fab-btn').title = `${current.name}: account and settings`;
     $('#quick-actor-label').textContent = `Posting as ${current.name}`;
+    $('#appbar-workspace').textContent = state.workspace?.name || 'Common Ground';
+    document.title = `${getActiveProject().name} · ${state.workspace?.name || 'Common Ground'}`;
 
     renderAccountMenu();
 
@@ -603,6 +932,7 @@
           {
             type: 'button',
             class: `project-pill ${p.id === activeProjectId ? 'active' : ''}`,
+            'aria-current': p.id === activeProjectId ? 'true' : undefined,
             onclick: () => switchProject(p.id),
           },
           [el('span', { class: 'project-dot', style: `background:${p.color}` }), el('span', { text: p.name })]
@@ -618,6 +948,13 @@
     const strip = $('#presence-strip');
     strip.innerHTML = '';
     const onlineSet = new Set(state.onlineUserIds || []);
+    const people = $('#appbar-people');
+    people.innerHTML = '';
+    const others = state.users.filter((u) => u.id !== activeUserId && onlineSet.has(u.id));
+    for (const u of others.slice(0, 4)) {
+      people.appendChild(el('span', { class: 'mini-avatar sm', style: `background:${u.color}`, title: `${u.name} is online`, text: u.name.slice(0, 2).toUpperCase() }));
+    }
+    if (others.length > 4) people.appendChild(el('span', { class: 'mini-avatar sm more', title: others.slice(4).map((u) => u.name).join(', '), text: `+${others.length - 4}` }));
     for (const u of state.users) {
       const isOnline = onlineSet.has(u.id) || u.id === activeUserId;
       strip.appendChild(
@@ -650,7 +987,7 @@
     };
 
     syncSelect($('#todo-assignee'), { value: '', text: 'Anyone' });
-    syncSelect($('#acc-filter-member'), { value: 'all', text: 'All' });
+    syncSelect($('#acc-filter-member'), { value: 'all', text: 'Everyone' });
     syncSelect($('#acc-member'), null, $('#acc-member')?.value || activeUserId);
   }
 
@@ -658,7 +995,12 @@
   function renderCenterHero() {
     const current = getUser(activeUserId);
     const proj = getActiveProject();
-    $('#hero-greeting').textContent = `Welcome back, ${current.name}!`;
+    const hour = new Date().getHours();
+    const partOfDay = hour < 5 ? 'evening' : hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening';
+    // The greeting itself is shown on the desk
+    const greeting = `Good ${partOfDay}, ${current.name.split(' ')[0]}`;
+    $('#hero-greeting').dataset.greeting = greeting;
+    $('#hero-greeting').textContent = 'Overview';
 
     const projNotes = state.notes.filter((n) => n.projectId === proj.id);
     const projPoints = projNotes.reduce((sum, n) => sum + (n.points?.length || 0), 0);
@@ -676,24 +1018,23 @@
     monday.setDate(anchor.getDate() - dayIdx);
 
     const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
     for (let i = 0; i < 7; i++) {
       const d = new Date(monday);
       d.setDate(monday.getDate() + i);
-      const iso = d.toISOString().slice(0, 10);
+      const iso = isoDate(d);
       strip.appendChild(
         el(
           'button',
           {
             type: 'button',
-            class: `day-pill ${iso === selectedDate ? 'active' : ''}`,
+            class: `day-pill ${iso === selectedDate ? 'active' : ''} ${iso === isoDate(new Date()) ? 'today' : ''}`,
+            'aria-pressed': String(iso === selectedDate),
             onclick: () => selectCalendarDate(iso),
           },
           [
             el('strong', { text: String(d.getDate()) }),
             el('span', { text: dayNames[i] }),
-            el('span', { text: monthNames[d.getMonth()] }),
           ]
         )
       );
@@ -720,14 +1061,10 @@
               el('div', { class: 'team-avatar', style: `background:${u.color}`, text: u.name.slice(0, 2).toUpperCase() }),
               el('div', { class: 'team-member-info' }, [
                 el('strong', { text: u.name }),
-                el('span', { text: `${u.role || 'Member'} · ${count} items` }),
+                el('span', { text: `${u.role || 'Member'} · ${count} ${count === 1 ? 'item' : 'items'}` }),
               ]),
             ]),
-            el('button', {
-              type: 'button',
-              class: 'orange-circle-btn',
-              text: u.id === activeUserId ? '✓' : '⋮',
-            }),
+            (state.onlineUserIds || []).includes(u.id) || u.id === activeUserId ? el('span', { class: 'online-dot', title: 'Online' }) : null,
           ]
         )
       );
@@ -741,7 +1078,7 @@
 
   function renderStickyNotes() {
     const scopeBtn = $('#notes-scope-btn');
-    scopeBtn.textContent = notesProjectOnly ? 'This Project' : 'All Projects';
+    scopeBtn.textContent = notesProjectOnly ? 'This project' : 'All projects';
     scopeBtn.classList.toggle('active', notesProjectOnly);
 
     const visibleNotes = state.notes
@@ -753,9 +1090,10 @@
     const wall = $('#notes-grid');
     const focused = document.activeElement;
     const focusedNoteId = focused && wall.contains(focused) ? focused.dataset.noteInput : '';
+    const drafts = new Map($$('#notes-grid [data-note-input]').filter((i) => i.value).map((i) => [i.dataset.noteInput, i.value]));
     wall.innerHTML = '';
     if (visibleNotes.length === 0) {
-      wall.appendChild(el('div', { class: 'empty-state', style: 'grid-column:1/-1;', text: 'No sticky notes yet. Click "+ Sticky"!' }));
+      wall.appendChild(CGUI.emptyState({ icon: 'note', title: 'No notes yet', hint: 'Jot down an idea and everyone sees it straight away.', actionLabel: 'New note', onAction: () => $('#toggle-new-sticky-btn').click() }));
       notesRenderedOnce = true;
       return;
     }
@@ -782,9 +1120,8 @@
         });
         const removePtBtn = el('button', {
           type: 'button',
-          class: 'btn btn-danger btn-sm',
-          style: 'margin-left:auto;padding:0 5px;',
-          text: '×',
+          class: 'point-remove',
+          icon: 'close',
           title: 'Remove point',
           onclick: async () => {
             const nextPoints = note.points.filter((p) => p.id !== pt.id);
@@ -801,7 +1138,8 @@
         );
       }
 
-      const addPtInput = el('input', { type: 'text', placeholder: '+ add a point', maxlength: 1000, 'data-note-input': note.id });
+      const addPtInput = el('input', { type: 'text', placeholder: 'Add a point', 'aria-label': 'Add a point', maxlength: 1000, 'data-note-input': note.id });
+      addPtInput.value = drafts.get(note.id) || '';
       const addPtForm = el(
         'form',
         {
@@ -815,7 +1153,7 @@
             await updateNotePoints(note.id, nextPoints);
           },
         },
-        [addPtInput, el('button', { type: 'submit', class: 'btn btn-secondary btn-sm', text: '+' })]
+        [addPtInput, el('button', { type: 'submit', class: 'sticky-icon-btn', title: 'Add point', icon: 'plus' })]
       );
 
       const card = el('article', { class: `sticky-note ${tintClass} ${flippedNotes.has(note.id) ? 'flipped' : ''}` });
@@ -836,7 +1174,8 @@
           type: 'button',
           class: 'sticky-icon-btn',
           title: note.pinned ? 'Unpin' : 'Pin to top',
-          text: note.pinned ? '📌' : '📍',
+          icon: 'pin',
+          'aria-pressed': String(Boolean(note.pinned)),
           onclick: async () => {
             try {
               await api(`/api/notes/${note.id}`, { method: 'PATCH', body: JSON.stringify({ pinned: !note.pinned }) });
@@ -845,28 +1184,23 @@
             }
           },
         }),
-        el('button', { type: 'button', class: 'sticky-icon-btn', title: 'Turn the note over', text: '↻', onclick: flipCard }),
+        el('button', { type: 'button', class: 'sticky-icon-btn', title: 'Details and color', icon: 'flip', onclick: flipCard }),
         el('button', {
           type: 'button',
           class: 'sticky-icon-btn',
           title: 'Delete note',
-          text: '×',
+          icon: 'trash',
           onclick: async () => {
             card.classList.add('anim-out');
-            await new Promise((r) => setTimeout(r, 320));
-            try {
-              await api(`/api/notes/${note.id}`, { method: 'DELETE' });
-            } catch (err) {
-              card.classList.remove('anim-out');
-              showToast(err.message);
-            }
+            await new Promise((r) => setTimeout(r, 260));
+            deleteWithUndo(note.id, `/api/notes/${note.id}`, 'Note deleted');
           },
         }),
       ]);
 
       const titleEl = el('h3', { text: note.title, title: 'Double-click to rename' });
       titleEl.addEventListener('dblclick', async () => {
-        const next = prompt('Rename sticky note', note.title);
+        const next = await CGUI.prompt({ title: 'Rename note', value: note.title, maxLength: 140, confirmLabel: 'Rename' });
         if (next && next.trim() && next.trim() !== note.title) {
           try {
             await api(`/api/notes/${note.id}`, { method: 'PATCH', body: JSON.stringify({ title: next.trim() }) });
@@ -912,7 +1246,7 @@
         el('div', { class: 'sticky-top' }, [
           el('strong', { text: 'Note details' }),
           el('div', { class: 'sticky-tools' }, [
-            el('button', { type: 'button', class: 'sticky-icon-btn', title: 'Turn back', text: '↻', onclick: flipCard }),
+            el('button', { type: 'button', class: 'sticky-icon-btn', title: 'Turn back', icon: 'flip', onclick: flipCard }),
           ]),
         ]),
         el('dl', {}, [
@@ -926,7 +1260,23 @@
         colorRow,
       ]);
 
-      card.append(front, back);
+      const spineDeco = el('div', { class: 'sticky-spine-line', 'aria-hidden': 'true' });
+      const dappleDeco = el('div', { class: 'sticky-dapple', 'aria-hidden': 'true' });
+      const peekDeco = (note.tags && note.tags.length > 0)
+        ? el('span', { class: 'sticky-peek-tag', text: note.tags[0] })
+        : null;
+
+      card.append(spineDeco, dappleDeco, ...(peekDeco ? [peekDeco] : []), front, back);
+
+      card.addEventListener('mousemove', (e) => {
+        const r = card.getBoundingClientRect();
+        const nx = (e.clientX - r.left) / r.width - 0.5;
+        const ny = (e.clientY - r.top) / r.height - 0.5;
+        card.style.transform = `perspective(800px) rotateX(${(-ny * 3).toFixed(2)}deg) rotateY(${(nx * 4).toFixed(2)}deg) translateY(-2px)`;
+      });
+      card.addEventListener('mouseleave', () => {
+        card.style.transform = '';
+      });
 
       if (isNew) {
         card.classList.add('anim-enter');
@@ -976,7 +1326,7 @@
     const imgGrid = $('#images-grid');
     imgGrid.innerHTML = '';
     if (projImages.length === 0) {
-      imgGrid.appendChild(el('div', { class: 'empty-state', style: 'grid-column:1/-1;', text: 'No images yet.' }));
+      imgGrid.appendChild(CGUI.emptyState({ icon: 'image', title: 'No images yet', hint: 'Drop images anywhere on the page to share them.' }));
     } else {
       for (const img of projImages) {
         imgGrid.appendChild(
@@ -989,7 +1339,8 @@
               el('button', {
                 type: 'button',
                 class: 'disc-action-btn',
-                text: '→ Discuss',
+                icon: 'chat',
+                title: 'Send to the discussion',
                 onclick: () => {
                   attachedImageId = img.id;
                   updateReplyAndAttachBars();
@@ -999,14 +1350,11 @@
               el('button', {
                 type: 'button',
                 class: 'btn btn-danger btn-sm',
-                style: 'padding:0 4px;',
-                text: '×',
-                onclick: async () => {
-                  try {
-                    await api(`/api/images/${img.id}`, { method: 'DELETE' });
-                  } catch (err) {
-                    showToast(err.message);
-                  }
+                icon: 'close',
+                title: 'Delete',
+                onclick: (e) => {
+                  e.stopPropagation();
+                  deleteWithUndo(img.id, `/api/images/${img.id}`, 'Image deleted');
                 },
               }),
             ]),
@@ -1021,7 +1369,7 @@
     const docsList = $('#docs-list');
     docsList.innerHTML = '';
     if (projDocs.length === 0) {
-      docsList.appendChild(el('li', { class: 'empty-state', text: 'No documents uploaded yet.' }));
+      docsList.appendChild(CGUI.emptyState({ tag: 'li', icon: 'folder', title: 'No files yet', hint: 'Drop Word, PowerPoint, PDF or any other file here.' }));
     } else {
       for (const doc of projDocs) {
         docsList.appendChild(
@@ -1052,14 +1400,11 @@
             el('button', {
               type: 'button',
               class: 'btn btn-danger btn-sm',
-              style: 'padding:0 5px;',
-              text: '×',
-              onclick: async () => {
-                try {
-                  await api(`/api/documents/${doc.id}`, { method: 'DELETE' });
-                } catch (err) {
-                  showToast(err.message);
-                }
+              icon: 'close',
+              title: 'Delete',
+              onclick: (e) => {
+                e.stopPropagation();
+                deleteWithUndo(doc.id, `/api/documents/${doc.id}`, 'File deleted');
               },
             }),
           ])
@@ -1073,7 +1418,7 @@
     const poolReelsList = $('#pool-reels-list');
     poolReelsList.innerHTML = '';
     if (projReels.length === 0) {
-      poolReelsList.appendChild(el('li', { class: 'empty-state', text: 'No reels yet. Add a link or upload video!' }));
+      poolReelsList.appendChild(CGUI.emptyState({ tag: 'li', icon: 'video', title: 'No videos yet', hint: 'Paste a link or upload one to watch together.' }));
     } else {
       for (const reel of projReels) {
         poolReelsList.appendChild(
@@ -1095,14 +1440,11 @@
             el('button', {
               type: 'button',
               class: 'btn btn-danger btn-sm',
-              style: 'padding:0 5px;',
-              text: '×',
-              onclick: async () => {
-                try {
-                  await api(`/api/reels/${reel.id}`, { method: 'DELETE' });
-                } catch (err) {
-                  showToast(err.message);
-                }
+              icon: 'close',
+              title: 'Delete',
+              onclick: (e) => {
+                e.stopPropagation();
+                deleteWithUndo(reel.id, `/api/reels/${reel.id}`, 'Video deleted');
               },
             }),
           ])
@@ -1112,92 +1454,163 @@
   }
 
   // TO-DO LIST PAD
+  // { text, tone } for a due date: overdue, today or later
+  function describeDue(dueDate) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate || '')) return { text: '', tone: '' };
+    const today = isoDate(new Date());
+    if (dueDate < today) return { text: 'Overdue', tone: 'late' };
+    if (dueDate === today) return { text: 'Today', tone: 'today' };
+    if (dueDate === isoDate(new Date(Date.now() + 86400000))) return { text: 'Tomorrow', tone: '' };
+    return { text: new Date(`${dueDate}T00:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }), tone: '' };
+  }
+
+  function dueControl(todo) {
+    const due = describeDue(todo.dueDate);
+    const input = el('input', { type: 'date', class: 'todo-due-input', value: todo.dueDate || '', tabindex: '-1', 'aria-hidden': 'true' });
+    input.addEventListener('change', async () => {
+      try {
+        await api(`/api/todos/${todo.id}`, { method: 'PATCH', body: JSON.stringify({ dueDate: input.value }) });
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+    return el('span', { class: 'todo-due-wrap' }, [
+      el('button', {
+        type: 'button',
+        class: `todo-due ${todo.done ? '' : due.tone} ${due.text ? '' : 'unset'}`,
+        icon: 'calendar',
+        text: due.text,
+        title: due.text ? 'Change due date' : 'Add a due date',
+        'aria-label': due.text ? `Due ${due.text}. Change date` : `Add a due date to “${todo.title}”`,
+        onclick: () => { try { input.showPicker(); } catch { input.focus(); } },
+      }),
+      input,
+    ]);
+  }
+
+  // What this person still has to do in every project: given to them, or added by them for nobody in particular
+  function myWork() {
+    const rank = { high: 0, medium: 1, low: 2 };
+    return state.todos
+      .filter((t) => !t.done && (t.assigneeId ? t.assigneeId === activeUserId : t.createdBy === activeUserId))
+      .sort((a, b) => (a.dueDate || '9999').localeCompare(b.dueDate || '9999') || (rank[a.priority] ?? 1) - (rank[b.priority] ?? 1));
+  }
+
+  async function setTodoDone(todo, done) {
+    const saved = await api(`/api/todos/${todo.id}`, { method: 'PATCH', body: JSON.stringify({ done, today: isoDate(new Date()) }) });
+    const next = done && saved.todo?.next?.dueDate;
+    return next ? `Done. Next one: ${describeDue(next).text}` : 'Done';
+  }
+
+  function todoRow(todo, showProject) {
+    const cb = el('input', {
+      type: 'checkbox',
+      onchange: async () => {
+        try {
+          const message = await setTodoDone(todo, cb.checked);
+          if (message !== 'Done') showToast(message);
+        } catch (err) {
+          cb.checked = !cb.checked;
+          showToast(err.message);
+        }
+      },
+    });
+    cb.checked = Boolean(todo.done);
+    cb.setAttribute('aria-label', `Mark “${todo.title}” as done`);
+
+    const assigneeName = todo.assigneeId ? getUser(todo.assigneeId).name : '';
+    const sub = todo.submission;
+    const isOwner = me.workspaces.find((w) => w.id === activeWorkspaceId)?.role === 'owner';
+    const canReview = sub && sub.status === 'submitted' && (isOwner || (todo.createdBy === activeUserId && sub.by !== activeUserId));
+    const subLabel = sub ? { submitted: 'In review', approved: 'Approved', changes: 'Changes asked' }[sub.status] : '';
+    const facts = [
+      todo.dueDate ? dueControl(todo) : null,
+      todo.repeat ? el('span', { class: 'todo-fact', icon: 'repeat', text: CGSmart.REPEATS[todo.repeat] }) : null,
+      showProject ? el('span', { class: 'todo-fact', text: state.projects.find((p) => p.id === todo.projectId)?.name || '' }) : null,
+    ].filter(Boolean);
+    return el('li', { class: `todo-row ${todo.done ? 'done' : ''} ${sub ? 'has-submission' : ''}` }, [
+      el('div', { class: 'todo-left' }, [
+        cb,
+        el('div', { class: 'todo-text-stack' }, [
+          el('button', { type: 'button', class: 'todo-title', text: todo.title, title: 'Edit', onclick: () => CG.editTodo(todo) }),
+          facts.length ? el('div', { class: 'todo-facts' }, facts) : null,
+          sub
+            ? el('button', {
+                type: 'button',
+                class: `submission-pill sub-${sub.status}`,
+                title: 'See what was submitted',
+                text: `${subLabel} · ${getUser(sub.by).name}`,
+                onclick: () => openSubmissionModal(todo, 'view'),
+              })
+            : null,
+        ]),
+      ]),
+      el('div', { class: 'btn-row' }, [
+        todo.done || todo.dueDate ? null : dueControl(todo),
+        el('span', { class: `priority-badge priority-${todo.priority}`, text: todo.priority }),
+        assigneeName ? el('span', { class: `muted-text ${getUser(todo.assigneeId).isAgent ? 'agent-name' : ''}`, text: assigneeName }) : null,
+        canReview
+          ? el('button', { type: 'button', class: 'btn btn-accent btn-sm', text: 'Review', onclick: () => openSubmissionModal(todo, 'review') })
+          : !todo.done && (!sub || sub.status === 'changes')
+            ? el('button', { type: 'button', class: 'btn btn-secondary btn-sm', text: 'Submit', title: 'Submit finished work for review', onclick: () => openSubmissionModal(todo, 'submit') })
+            : null,
+        el('button', {
+          type: 'button',
+          class: 'btn btn-danger btn-sm',
+          icon: 'close',
+          title: 'Delete',
+          onclick: (e) => {
+            e.stopPropagation();
+            deleteWithUndo(todo.id, `/api/todos/${todo.id}`, 'To-do deleted');
+          },
+        }),
+      ]),
+    ]);
+  }
+
   function renderTodos() {
     const projectTodos = state.todos.filter((t) => t.projectId === activeProjectId);
     const doneCount = projectTodos.filter((t) => t.done).length;
     $('#badge-todos').textContent = String(projectTodos.filter((t) => !t.done).length);
     $('#todo-progress-label').textContent = `${doneCount}/${projectTodos.length}`;
 
-    const filtered = projectTodos.filter((t) => {
-      if (todoFilter === 'open') return !t.done;
-      if (todoFilter === 'done') return t.done;
-      if (todoFilter === 'mine') return t.assigneeId === activeUserId;
-      return true;
-    });
+    const filtered = todoFilter === 'mine' ? myWork() : projectTodos.filter((t) => (todoFilter === 'open' ? !t.done : todoFilter === 'done' ? t.done : true));
 
     const list = $('#todo-list');
     list.innerHTML = '';
     if (filtered.length === 0) {
-      list.appendChild(el('li', { class: 'empty-state', text: 'No tasks for this project.' }));
+      list.appendChild(CGUI.emptyState({
+        tag: 'li',
+        icon: 'check',
+        title: { all: 'Nothing to do yet', open: 'All caught up', done: 'Nothing finished yet', mine: 'You’re all caught up' }[todoFilter],
+        hint: { all: 'Add the first to-do for this project above.', mine: 'To-dos from every project show up here when they’re yours.' }[todoFilter] || '',
+      }));
       return;
     }
-
-    for (const todo of filtered) {
-      const cb = el('input', {
-        type: 'checkbox',
-        onchange: async () => {
-          try {
-            await api(`/api/todos/${todo.id}`, {
-              method: 'PATCH',
-              body: JSON.stringify({ done: cb.checked }),
-            });
-          } catch (err) {
-            showToast(err.message);
-          }
-        },
-      });
-      cb.checked = Boolean(todo.done);
-
-      const assigneeName = todo.assigneeId ? getUser(todo.assigneeId).name : '';
-      const sub = todo.submission;
-      const isOwner = me.workspaces.find((w) => w.id === activeWorkspaceId)?.role === 'owner';
-      const canReview = sub && sub.status === 'submitted' && (isOwner || (todo.createdBy === activeUserId && sub.by !== activeUserId));
-      const subLabel = sub ? { submitted: '⏳ In review', approved: '✅ Approved', changes: '↩ Changes asked' }[sub.status] : '';
-      list.appendChild(
-        el('li', { class: `todo-row ${todo.done ? 'done' : ''} ${sub ? 'has-submission' : ''}` }, [
-          el('div', { class: 'todo-left' }, [
-            cb,
-            el('div', { class: 'todo-text-stack' }, [
-              el('span', { class: 'todo-title', text: todo.title }),
-              sub
-                ? el('button', {
-                    type: 'button',
-                    class: `submission-pill sub-${sub.status}`,
-                    title: 'See what was submitted',
-                    text: `${subLabel} · ${getUser(sub.by).name}`,
-                    onclick: () => openSubmissionModal(todo, 'view'),
-                  })
-                : null,
-            ]),
-          ]),
-          el('div', { class: 'btn-row' }, [
-            el('span', { class: `priority-badge priority-${todo.priority}`, text: todo.priority }),
-            assigneeName ? el('span', { class: `muted-text ${getUser(todo.assigneeId).isAgent ? 'agent-name' : ''}`, text: assigneeName }) : null,
-            canReview
-              ? el('button', { type: 'button', class: 'btn btn-accent btn-sm', text: 'Review', onclick: () => openSubmissionModal(todo, 'review') })
-              : !todo.done && (!sub || sub.status === 'changes')
-                ? el('button', { type: 'button', class: 'btn btn-secondary btn-sm', text: 'Submit', title: 'Submit your completed work for review', onclick: () => openSubmissionModal(todo, 'submit') })
-                : null,
-            el('button', {
-              type: 'button',
-              class: 'btn btn-danger btn-sm',
-              style: 'padding:0 4px;',
-              text: '×',
-              onclick: async () => {
-                try {
-                  await api(`/api/todos/${todo.id}`, { method: 'DELETE' });
-                } catch (err) {
-                  showToast(err.message);
-                }
-              },
-            }),
-          ]),
-        ])
-      );
+    if (todoFilter !== 'mine') {
+      list.append(...filtered.map((t) => todoRow(t, false)));
+      return;
+    }
+    const today = isoDate(new Date());
+    const soon = isoDate(CGSmart.addDays(new Date(), 7));
+    const groups = [
+      ['Overdue', (d) => d && d < today],
+      ['Today', (d) => d === today],
+      ['Next 7 days', (d) => d > today && d <= soon],
+      ['Later', (d) => d > soon],
+      ['No date', (d) => !d],
+    ];
+    for (const [name, fits] of groups) {
+      const items = filtered.filter((t) => fits(t.dueDate || ''));
+      if (items.length) list.append(el('li', { class: 'todo-group', text: name }), ...items.map((t) => todoRow(t, true)));
     }
   }
 
   // CENTER: INTERACTIVE WHITEBOARD WITH SHAPES & DRAWING
+  // Everyone draws in the same 900 x 560 space, whatever size their panel is
+  const WB_WIDTH = 900;
+  const WB_HEIGHT = 560;
+
   function drawShapeItem(ctx, item) {
     ctx.save();
     ctx.strokeStyle = item.color || '#22272a';
@@ -1208,12 +1621,18 @@
 
     const { type, x1, y1, x2, y2, points, text } = item;
 
-    if (type === 'pen' && Array.isArray(points) && points.length > 0) {
+    if ((type === 'pen' || type === 'eraser') && Array.isArray(points) && points.length > 0) {
+      if (type === 'eraser') {
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.lineWidth = Math.max(14, (item.width || 3) * 4);
+      }
       ctx.beginPath();
       ctx.moveTo(points[0].x, points[0].y);
-      for (let i = 1; i < points.length; i++) {
-        ctx.lineTo(points[i].x, points[i].y);
+      for (let i = 1; i < points.length - 1; i++) {
+        ctx.quadraticCurveTo(points[i].x, points[i].y, (points[i].x + points[i + 1].x) / 2, (points[i].y + points[i + 1].y) / 2);
       }
+      const last = points[points.length - 1];
+      ctx.lineTo(last.x, last.y);
       ctx.stroke();
     } else if (type === 'rect') {
       ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
@@ -1254,7 +1673,7 @@
       ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
       ctx.stroke();
     } else if (type === 'text' && text) {
-      ctx.font = `700 ${14 + (item.width || 3)}px Inter, sans-serif`;
+      ctx.font = `600 ${16 + (item.width || 3) * 2}px system-ui, sans-serif`;
       ctx.fillText(text, x1, y1);
     }
     ctx.restore();
@@ -1266,7 +1685,14 @@
     const canvas = $('#wb-canvas');
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const scale = Math.max(1, ((canvas.clientWidth || WB_WIDTH) / WB_WIDTH) * (window.devicePixelRatio || 1));
+    const pixelWidth = Math.round(WB_WIDTH * scale);
+    if (canvas.width !== pixelWidth) {
+      canvas.width = pixelWidth;
+      canvas.height = Math.round(WB_HEIGHT * scale);
+    }
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.clearRect(0, 0, WB_WIDTH, WB_HEIGHT);
 
     const items = (state.whiteboard && state.whiteboard[proj.id]) || [];
     for (const item of items) {
@@ -1280,8 +1706,8 @@
   function getCanvasCoords(canvas, evt) {
     const rect = canvas.getBoundingClientRect();
     return {
-      x: Math.round(((evt.clientX - rect.left) / rect.width) * canvas.width),
-      y: Math.round(((evt.clientY - rect.top) / rect.height) * canvas.height),
+      x: Math.round(((evt.clientX - rect.left) / rect.width) * WB_WIDTH),
+      y: Math.round(((evt.clientY - rect.top) / rect.height) * WB_HEIGHT),
     };
   }
 
@@ -1305,7 +1731,7 @@
     if (pinnedMsgs.length > 0) {
       pinnedBar.classList.remove('hidden');
       pinnedBar.innerHTML = '';
-      pinnedBar.appendChild(el('strong', { text: '📌 Pinned:' }));
+      pinnedBar.appendChild(CGUI.icon('pin', 15));
       pinnedBar.appendChild(el('span', { text: pinnedMsgs[pinnedMsgs.length - 1].text || '[Image]' }));
     } else {
       pinnedBar.classList.add('hidden');
@@ -1317,23 +1743,26 @@
 
     if (messages.length === 0) {
       feed.appendChild(
-        el('div', {
-          class: 'empty-state',
-          text: `No discussion messages in "${proj.name}" yet.`,
-        })
+        q
+          ? CGUI.emptyState({ icon: 'search', title: 'No matches', hint: `Nothing in this discussion mentions “${q}”.` })
+          : CGUI.emptyState({ icon: 'chat', title: 'Start the conversation', hint: `Messages here are shared with everyone in ${proj.name}.` })
       );
       return;
     }
 
+    let previous = null;
     for (const msg of messages) {
+      const follows = previous && previous.userId === msg.userId && !msg.replyToId && new Date(msg.createdAt) - new Date(previous.createdAt) < 300000;
+      previous = msg;
       const replyTarget = msg.replyToId ? state.discussions.find((d) => d.id === msg.replyToId) : null;
       const attachedImg = msg.imageId ? state.images.find((i) => i.id === msg.imageId) : null;
 
       feed.appendChild(
         el(
           'article',
-          { class: `disc-message ${msg.userId === activeUserId ? 'self' : ''} ${msg.pinned ? 'pinned' : ''}` },
+          { onclick: (e) => { if (!e.target.closest('button, img, a')) e.currentTarget.classList.toggle('show-actions'); }, class: `disc-message ${follows ? 'follows' : ''} ${msg.userId === activeUserId ? 'self' : ''} ${msg.pinned ? 'pinned' : ''}` },
           [
+            el('span', { class: 'disc-avatar', style: `background:${getUser(msg.userId).color}`, 'aria-hidden': 'true', text: getUser(msg.userId).isAgent ? 'AI' : getUser(msg.userId).name.slice(0, 2).toUpperCase() }),
             el('div', { class: 'disc-msg-top' }, [
               authorBadge(msg.userId),
               el('span', { class: 'muted-text', text: formatRelativeTime(msg.createdAt) }),
@@ -1344,7 +1773,12 @@
                   text: `↩ ${getUser(replyTarget.userId).name}: ${(replyTarget.text || '[Image]').slice(0, 80)}`,
                 })
               : null,
-            msg.text ? el('div', { class: 'disc-msg-text', text: msg.text }) : null,
+            msg.text
+              ? el('div', { class: 'disc-msg-text' }, [
+                  ...CGSmart.mentions(msg.text, state.users.filter((u) => u.accountId)).map((p) => (p.ids ? el('span', { class: `mention ${p.ids.includes(activeUserId) ? 'me' : ''}`, text: p.text }) : p.text)),
+                  msg.editedAt ? el('span', { class: 'disc-edited', text: 'Edited', title: `Edited ${new Date(msg.editedAt).toLocaleString()}` }) : null,
+                ])
+              : null,
             attachedImg
               ? el('img', {
                   src: attachedImg.url,
@@ -1353,11 +1787,12 @@
                   onclick: () => openLightbox(attachedImg),
                 })
               : null,
-            el('div', { class: 'disc-msg-actions' }, [
+            el('div', { class: 'disc-msg-actions', role: 'group', 'aria-label': 'Message actions' }, [
               el('button', {
                 type: 'button',
                 class: 'disc-action-btn',
-                text: 'Reply',
+                icon: 'reply',
+                title: 'Reply',
                 onclick: () => {
                   replyToId = msg.id;
                   updateReplyAndAttachBars();
@@ -1367,7 +1802,9 @@
               el('button', {
                 type: 'button',
                 class: 'disc-action-btn',
-                text: msg.pinned ? 'Unpin' : 'Pin',
+                icon: 'pin',
+                title: msg.pinned ? 'Unpin' : 'Pin',
+                'aria-pressed': String(Boolean(msg.pinned)),
                 onclick: async () => {
                   try {
                     await api(`/api/discussions/${msg.id}`, {
@@ -1383,7 +1820,8 @@
                 ? el('button', {
                     type: 'button',
                     class: 'disc-action-btn',
-                    text: '→ Sticky',
+                    icon: 'note',
+                    title: 'Save as a note',
                     onclick: async () => {
                       try {
                         await api('/api/notes', {
@@ -1396,7 +1834,7 @@
                             pinned: true,
                           }),
                         });
-                        showToast('Added to Sticky Notes');
+                        showToast('Saved as a note');
                       } catch (err) {
                         showToast(err.message);
                       }
@@ -1407,7 +1845,8 @@
                 ? el('button', {
                     type: 'button',
                     class: 'disc-action-btn',
-                    text: '→ To-Do',
+                    icon: 'todo',
+                    title: 'Turn into a to-do',
                     onclick: async () => {
                       try {
                         await api('/api/todos', {
@@ -1418,25 +1857,39 @@
                             priority: 'medium',
                           }),
                         });
-                        showToast('Added to To-Do List');
+                        showToast('Added to to-dos');
                       } catch (err) {
                         showToast(err.message);
                       }
                     },
                   })
                 : null,
-              el('button', {
-                type: 'button',
-                class: 'disc-action-btn',
-                text: 'Delete',
-                onclick: async () => {
-                  try {
-                    await api(`/api/discussions/${msg.id}`, { method: 'DELETE' });
-                  } catch (err) {
-                    showToast(err.message);
-                  }
-                },
-              }),
+              msg.text && msg.userId === activeUserId
+                ? el('button', {
+                    type: 'button',
+                    class: 'disc-action-btn',
+                    icon: 'edit',
+                    title: 'Edit message',
+                    onclick: async () => {
+                      const text = await CGUI.prompt({ title: 'Edit message', label: 'Message', value: msg.text, maxLength: 2000, multiline: true });
+                      if (!text?.trim() || text.trim() === msg.text) return;
+                      try {
+                        await api(`/api/discussions/${msg.id}`, { method: 'PATCH', body: JSON.stringify({ text }) });
+                      } catch (err) {
+                        showToast(err.message);
+                      }
+                    },
+                  })
+                : null,
+              canManage(msg)
+                ? el('button', {
+                    type: 'button',
+                    class: 'disc-action-btn',
+                    icon: 'trash',
+                    title: 'Delete message',
+                    onclick: () => deleteWithUndo(msg.id, `/api/discussions/${msg.id}`, 'Message deleted'),
+                  })
+                : null,
             ]),
           ]
         )
@@ -1492,7 +1945,7 @@
   function toggleReelsTheater(forceOpen) {
     reelsOpen = typeof forceOpen === 'boolean' ? forceOpen : !reelsOpen;
     $('#reels-theater').classList.toggle('hidden', !reelsOpen);
-    $('#toggle-reels-btn').textContent = reelsOpen ? '🎬 Hide Reels' : '🎬 Watch Together';
+    $('#toggle-reels-btn').textContent = reelsOpen ? 'Hide Reels' : 'Watch Together';
     if (reelsOpen) {
       renderReelsTheater({ applyPlayback: true });
     } else {
@@ -1541,21 +1994,17 @@
             },
             [
               el('div', { class: 'reel-queue-meta' }, [
-                el('strong', { text: `${isActive ? '▶ ' : ''}${reel.title}` }),
+                el('strong', { text: reel.title }),
                 el('span', { text: `${reel.sourceType === 'upload' ? 'Uploaded Video' : reel.sourceType} · ${getUser(reel.createdBy).name}` }),
               ]),
               el('button', {
                 type: 'button',
                 class: 'btn btn-danger btn-sm',
-                style: 'padding:1px 5px;',
-                text: '×',
-                onclick: async (e) => {
+                icon: 'close',
+                title: 'Delete',
+                onclick: (e) => {
                   e.stopPropagation();
-                  try {
-                    await api(`/api/reels/${reel.id}`, { method: 'DELETE' });
-                  } catch (err) {
-                    showToast(err.message);
-                  }
+                  deleteWithUndo(reel.id, `/api/reels/${reel.id}`, 'Video deleted');
                 },
               }),
             ]
@@ -1636,48 +2085,86 @@
 
   function selectCalendarDate(iso) {
     selectedDate = iso;
-    $('#sch-date').value = iso;
     const [y, m] = iso.split('-').map(Number);
     calMonth = new Date(y, m - 1, 1);
     renderSchedule();
     renderCenterHero();
   }
 
+  // The next time each event happens on or after a day: one entry per event, soonest first
+  function upcomingEvents({ after, time = '', projectId = activeProjectId }) {
+    const soon = isoDate(CGSmart.addDays(CGSmart.fromIso(after), 62));
+    return (state.schedule || [])
+      .filter((e) => !projectId || e.projectId === projectId)
+      .map((e) => {
+        const date = CGSmart.occurrences(e, after, e.repeat ? soon : '9999-12-31').find((d) => d > after || (e.time || '') >= time);
+        return date && { ...e, date, startDate: e.date };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.date.localeCompare(b.date) || (a.time || '').localeCompare(b.time || ''));
+  }
+
+  function clockText(time) {
+    const [h, m] = String(time || '10:00').split(':').map(Number);
+    return new Date(2000, 0, 1, h, m || 0).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  }
+
+  const shortDay = (iso) => CGSmart.fromIso(iso).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+
+  // An event that repeats can be deleted once, from now on, or altogether
+  function deleteEvent(item, anchor) {
+    const url = `/api/schedule/${item.id}`;
+    if (!item.repeat) return deleteWithUndo(item.id, url, 'Event deleted');
+    if (!canManage(item)) return showToast('Only the person who added this or the workspace owner can delete it');
+    const part = (query, message, undo) => async () => {
+      try {
+        await api(`${url}?${query}=${item.date}`, { method: 'DELETE' });
+        showToast(message, { actionLabel: 'Undo', onAction: () => api(url, { method: 'PATCH', body: JSON.stringify(undo) }).catch((err) => showToast(err.message)) });
+      } catch (err) {
+        showToast(err.message);
+      }
+    };
+    CGUI.menu(anchor, [
+      { label: `Delete only ${shortDay(item.date)}`, icon: 'calendar', onSelect: part('only', 'That one is deleted', { unskip: item.date }) },
+      item.date > item.startDate ? { label: 'Delete this and later ones', icon: 'next', onSelect: part('from', 'No more after this', { repeatUntil: item.repeatUntil || '' }) } : null,
+      { label: 'Delete every one', icon: 'trash', danger: true, onSelect: () => deleteWithUndo(item.id, url, 'Event deleted') },
+    ], { label: 'Delete event' });
+  }
+
   function renderScheduleItem(item) {
-    const [hhRaw, mm] = String(item.time || '10:00').split(':');
-    const hh = Number(hhRaw);
-    const ampm = hh >= 12 ? 'PM' : 'AM';
+    const facts = [item.date !== selectedDate && shortDay(item.date), item.endTime && `Until ${clockText(item.endTime)}`, CGSmart.REPEATS[item.repeat], item.subtitle].filter(Boolean);
     return el('div', { class: 'schedule-item anim-pop' }, [
-      el('div', { class: 'schedule-time-badge' }, [
-        el('small', { text: ampm }),
-        el('strong', { text: `${String(hh).padStart(2, '0')}:${mm || '00'}` }),
-      ]),
-      el('div', { class: 'schedule-body' }, [
-        el('strong', { text: item.title }),
-        el('span', { text: `${item.date}${item.subtitle ? ' · ' + item.subtitle : ''}` }),
+      el('button', { type: 'button', class: 'schedule-open', title: 'Edit', onclick: () => CG.editEvent(item) }, [
+        el('span', { class: 'schedule-time-badge' }, [el('strong', { text: clockText(item.time) })]),
+        el('span', { class: 'schedule-body' }, [
+          el('strong', { text: item.title }),
+          facts.length ? el('span', { text: facts.join(' · ') }) : null,
+        ]),
       ]),
       el('button', {
         type: 'button',
-        class: 'orange-circle-btn',
-        text: '×',
-        title: 'Remove',
-        onclick: async () => {
-          try {
-            await api(`/api/schedule/${item.id}`, { method: 'DELETE' });
-          } catch (err) {
-            showToast(err.message);
-          }
+        class: 'icon-btn',
+        icon: 'close',
+        title: 'Delete',
+        onclick: (e) => {
+          e.stopPropagation();
+          deleteEvent(item, e.currentTarget);
         },
       }),
     ]);
   }
 
   function renderSchedule() {
-    const items = (state.schedule || [])
-      .filter((s) => s.projectId === activeProjectId)
-      .sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.time || '').localeCompare(b.time || ''));
-
-    $('#schedule-subtitle').textContent = `${items.length} Session${items.length === 1 ? '' : 's'}`;
+    const events = (state.schedule || []).filter((s) => s.projectId === activeProjectId);
+    const gridStart = CGSmart.addDays(calMonth, -((calMonth.getDay() + 6) % 7));
+    const between = (from, to) =>
+      events
+        .flatMap((e) => CGSmart.occurrences(e, from, to).map((date) => ({ ...e, date, startDate: e.date })))
+        .sort((a, b) => a.date.localeCompare(b.date) || (a.time || '').localeCompare(b.time || ''));
+    const items = between(isoDate(gridStart), isoDate(CGSmart.addDays(gridStart, 41)));
+    const month = isoDate(calMonth).slice(0, 7);
+    const inMonth = items.filter((i) => i.date.startsWith(month)).length;
+    $('#schedule-subtitle').textContent = `${inMonth} event${inMonth === 1 ? '' : 's'} this month`;
 
     // Month grid
     const byDate = new Map();
@@ -1701,7 +2188,7 @@
       grid.appendChild(
         el(
           'button',
-          { type: 'button', class: classes.join(' '), title: count ? `${count} session(s)` : iso, onclick: () => selectCalendarDate(iso) },
+          { type: 'button', class: classes.join(' '), title: count ? `${count} event${count === 1 ? '' : 's'}` : '', 'aria-label': `${cursor.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}${count ? `, ${count} event${count === 1 ? '' : 's'}` : ''}`, onclick: () => selectCalendarDate(iso) },
           [el('span', { text: String(cursor.getDate()) }), el('span', { class: 'cal-dots' }, Array.from({ length: Math.min(count, 3) }, () => el('i')))]
         )
       );
@@ -1714,25 +2201,70 @@
     $('#cal-day-label').textContent = sel.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
     const list = $('#schedule-list');
     list.innerHTML = '';
-    const dayItems = items.filter((i) => i.date === selectedDate);
+    const dayItems = between(selectedDate, selectedDate);
     if (dayItems.length === 0) {
-      list.appendChild(el('div', { class: 'empty-state', text: 'Nothing on this day. Use “+ Session” to add one.' }));
+      list.appendChild(CGUI.emptyState({ title: 'Nothing scheduled', hint: 'Enjoy the free time, or add an event.' }));
     } else {
       dayItems.forEach((it) => list.appendChild(renderScheduleItem(it)));
     }
-    const upcoming = items.filter((i) => i.date > selectedDate).slice(0, 5);
+    const upcoming = upcomingEvents({ after: isoDate(CGSmart.addDays(sel, 1)) }).slice(0, 5);
     if (upcoming.length) {
       list.appendChild(el('div', { class: 'cal-day-label', text: 'Coming up' }));
       upcoming.forEach((it) => list.appendChild(renderScheduleItem(it)));
     }
   }
 
+  // Dot-matrix geometric emblem (11x11 Builder-Passport style)
+  const PASSPORT_DOT_MATRIX = [
+    '00011111110',
+    '00111111111',
+    '01111111111',
+    '01111111100',
+    '01111100000',
+    '00001111000',
+    '00000111110',
+    '00111111110',
+    '01111111110',
+    '11111111100',
+    '11111110000',
+  ];
+
+  function renderCoverEmblem() {
+    const host = $('#cover-dot-emblem');
+    if (!host) return;
+    if (host.childElementCount === 121) return;
+    host.innerHTML = '';
+    for (const row of PASSPORT_DOT_MATRIX) {
+      for (const ch of row) {
+        host.appendChild(el('span', { class: `emblem-dot ${ch === '1' ? 'on' : 'off'}` }));
+      }
+    }
+  }
+
   // RIGHT: MULTI-BOOK ACCOUNT LEDGER WITH CIRCULAR BOOK ICONS
   function renderAccountBook() {
     const activeBook = getActiveBook();
+    const activeDesk = document.documentElement.getAttribute('data-desk') || 'cutting-mat';
+    const deskPalette = DESK_BOOK_PALETTES[activeDesk] || DESK_BOOK_PALETTES['cutting-mat'];
+    const bookIdx = Math.max(0, state.books.findIndex((b) => b.id === activeBook.id));
+    const coverColor = deskPalette[bookIdx % deskPalette.length];
     $('#active-book-name').textContent = activeBook.name;
     $('#active-book-stamp').textContent = 'ACCOUNT BOOK';
-    $('.ledger-book').style.background = activeBook.color || '#3e2e24';
+    const ledgerEl = $('#ledger-book') || $('.ledger-book');
+    if (ledgerEl) {
+      ledgerEl.style.setProperty('--cover-book', coverColor);
+      ledgerEl.style.setProperty('--cover-color', coverColor);
+      ledgerEl.classList.toggle('cover-closed', !bookCoverOpen);
+    }
+    const coverTitle = $('#cover-book-title');
+    if (coverTitle) coverTitle.textContent = activeBook.name.toUpperCase();
+    const coverOwner = $('#cover-owner-name');
+    if (coverOwner) coverOwner.textContent = (getUser(activeBook.createdBy || activeUserId).name || 'TEAM').toUpperCase();
+    const coverStudio = $('#cover-studio-tag');
+    if (coverStudio) coverStudio.textContent = (state.workspace?.name || 'CG STUDIO').toUpperCase().slice(0, 14);
+    const coverYear = $('#cover-year-tag');
+    if (coverYear) coverYear.textContent = String(new Date().getFullYear());
+    renderCoverEmblem();
     $('#delete-book-btn').classList.toggle('hidden', state.books.length <= 1);
 
     // Circular Book Icons Rail on the right edge of the book
@@ -1752,7 +2284,7 @@
     }
 
     const scopeBtn = $('#accounts-scope-btn');
-    scopeBtn.textContent = accountsProjectOnly ? 'This Project' : 'All Projects';
+    scopeBtn.textContent = accountsProjectOnly ? 'This project' : 'All projects';
     scopeBtn.classList.toggle('active', accountsProjectOnly);
 
     const csvParams = new URLSearchParams({ bookId: activeBook.id, workspaceId: activeWorkspaceId });
@@ -1787,6 +2319,7 @@
     const memberStrip = $('#member-ledger-list');
     memberStrip.innerHTML = '';
     for (const item of perUser.values()) {
+      if (!item.income && !item.expense) continue;
       const net = item.income - item.expense;
       memberStrip.appendChild(
         el('span', { class: 'member-ledger-pill' }, [
@@ -1812,7 +2345,9 @@
       })
       .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
 
-    const totalPages = Math.max(1, Math.ceil(filtered.length / BOOK_PAGE_SIZE));
+    const filledPages = Math.max(1, Math.ceil(filtered.length / BOOK_PAGE_SIZE));
+    const totalPages = filledPages;
+    $('#book-page-indicator').parentElement.classList.toggle('hidden', totalPages === 1);
     if (bookPage > totalPages) bookPage = totalPages;
     if (bookPage < 1) bookPage = 1;
 
@@ -1827,7 +2362,11 @@
     if (pageEntries.length === 0) {
       tbody.appendChild(
         el('tr', {}, [
-          el('td', { colspan: '5', class: 'empty-state', text: `"${activeBook.name}" is blank. Write an entry below!` }),
+          el('td', {
+            colspan: '5',
+            class: 'empty-state',
+            text: scopedEntries.length ? 'No entries match these filters' : 'Nothing written yet. Add your first entry below.',
+          }),
         ])
       );
       return;
@@ -1838,7 +2377,7 @@
       const member = getUser(entry.memberId);
       tbody.appendChild(
         el('tr', {}, [
-          el('td', { style: 'width:52px;font-size:0.69rem;', text: entry.date.slice(5) }),
+          el('td', { style: 'width:52px;font-size:0.69rem;', text: shortDate(new Date(`${entry.date}T00:00:00`)) }),
           el('td', {}, [
             el('div', { style: 'font-weight:600;', text: entry.title }),
             el('div', {
@@ -1849,13 +2388,13 @@
           ]),
           el('td', {
             class: `num-col ${isIncome ? 'ink-income' : ''}`,
-            text: isIncome ? formatMoney(entry.amount) : '—',
+            text: isIncome ? formatMoney(entry.amount) : '',
           }),
           el('td', {
             class: `num-col ${!isIncome ? 'ink-expense' : ''}`,
-            text: !isIncome ? formatMoney(entry.amount) : '—',
+            text: !isIncome ? formatMoney(entry.amount) : '',
           }),
-          el('td', { class: 'actions-col' }, [
+          el('td', { class: 'actions-col' }, !canManage(entry) ? [] : [
             el('button', {
               type: 'button',
               class: 'book-link-btn',
@@ -1866,14 +2405,11 @@
             el('button', {
               type: 'button',
               class: 'btn btn-danger btn-sm',
-              style: 'padding:1px 4px;font-size:0.68rem;',
-              text: '×',
-              onclick: async () => {
-                try {
-                  await api(`/api/accounts/${entry.id}`, { method: 'DELETE' });
-                } catch (err) {
-                  showToast(err.message);
-                }
+              icon: 'close',
+              title: 'Delete',
+              onclick: (e) => {
+                e.stopPropagation();
+                deleteWithUndo(entry.id, `/api/accounts/${entry.id}`, 'Entry deleted');
               },
             }),
           ]),
@@ -1884,8 +2420,8 @@
 
   function startEditAccount(entry) {
     $('#account-edit-id').value = entry.id;
-    $('#account-form-heading').textContent = 'Edit Entry';
-    $('#account-submit-btn').textContent = 'Update';
+    $('#account-form-heading').textContent = 'Edit entry';
+    $('#account-submit-btn').textContent = 'Save';
     $('#account-cancel-edit-btn').classList.remove('hidden');
     $('#acc-type').value = entry.type;
     $('#acc-amount').value = entry.amount;
@@ -1899,11 +2435,11 @@
 
   function resetAccountForm() {
     $('#account-edit-id').value = '';
-    $('#account-form-heading').textContent = 'Write Entry in Book';
-    $('#account-submit-btn').textContent = 'Write Entry';
+    $('#account-form-heading').textContent = 'New entry';
+    $('#account-submit-btn').textContent = 'Add entry';
     $('#account-cancel-edit-btn').classList.add('hidden');
     $('#account-form').reset();
-    $('#acc-date').value = new Date().toISOString().slice(0, 10);
+    $('#acc-date').value = isoDate(new Date());
     if (activeUserId) $('#acc-member').value = activeUserId;
   }
 
@@ -1929,10 +2465,106 @@
     localStorage.setItem('cg_layout_v5', JSON.stringify(layoutState));
   }
 
+  const DESK_PRESETS = {
+    focus: ['stickies', 'whiteboard', 'discussion', 'book'],
+    planner: ['stickies', 'todos', 'book', 'schedule', 'kpis'],
+    full: Object.keys(WIDGET_LABELS),
+  };
+
+  function applyDeskPreset(presetName) {
+    CG.setView?.('board');
+    const keep = new Set(DESK_PRESETS[presetName] || DESK_PRESETS.full);
+    layoutState.hiddenWidgets = Object.keys(WIDGET_LABELS).filter((id) => !keep.has(id));
+    layoutState.preset = presetName;
+    saveLayout();
+    applyLayout();
+  }
+
+  function openPanelsMenu(anchor) {
+    const hidden = new Set(layoutState.hiddenWidgets || []);
+    // The dock re-renders on every toggle, so anchor to the dock itself
+    CGUI.menu(
+      anchor.closest('.desk-dock') || anchor,
+      Object.entries(WIDGET_LABELS).map(([id, label]) => ({
+        label,
+        icon: WIDGET_ICONS[id],
+        checked: !hidden.has(id),
+        keepOpen: true,
+        onSelect: () => toggleWidgetVisibility(id),
+      })),
+      { label: 'Panels' }
+    );
+  }
+
+  function renderDeskDock() {
+    const hiddenSet = new Set(layoutState.hiddenWidgets || []);
+    const dockPills = $('#dock-hidden-pills');
+    if (dockPills) {
+      dockPills.innerHTML = '';
+      dockPills.appendChild(
+        el('button', {
+          type: 'button',
+          class: 'dock-preset-btn',
+          'aria-haspopup': 'menu',
+          title: 'Choose which panels are on the board',
+          icon: 'plus',
+          text: hiddenSet.size ? `Panels (${hiddenSet.size} hidden)` : 'Panels',
+          onclick: (e) => openPanelsMenu(e.currentTarget),
+        })
+      );
+    }
+
+    const allIds = Object.keys(WIDGET_LABELS);
+    const activePreset = hiddenSet.size === 0
+      ? 'full'
+      : (Object.entries(DESK_PRESETS).find(([, keep]) => {
+          const keepSet = new Set(keep);
+          return allIds.every((id) => keepSet.has(id) === !hiddenSet.has(id));
+        })?.[0] || '');
+
+    $$('.dock-preset-btn[data-preset]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.preset === activePreset);
+      btn.setAttribute('aria-pressed', String(btn.dataset.preset === activePreset));
+    });
+  }
+
+  function renderWidgetToggles() {
+    const grid = $('#widget-toggles-grid');
+    if (!grid) return;
+    const hiddenSet = new Set(layoutState.hiddenWidgets || []);
+    grid.innerHTML = '';
+    $$('.board-widget').forEach((w) => {
+      const id = w.dataset.widgetId;
+      const isVisible = !hiddenSet.has(id);
+      const label = WIDGET_LABELS[id] || id;
+      grid.appendChild(
+        el('button', {
+          type: 'button',
+          class: `element-toggle-pill ${isVisible ? 'visible' : ''}`,
+          text: label,
+          'aria-pressed': String(isVisible),
+          title: isVisible ? `Hide ${label}` : `Show ${label}`,
+          onclick: () => toggleWidgetVisibility(id),
+        })
+      );
+    });
+  }
+
+  function toggleWidgetVisibility(widgetId, forceVisible) {
+    const set = new Set(layoutState.hiddenWidgets || []);
+    const shouldShow = typeof forceVisible === 'boolean' ? forceVisible : set.has(widgetId);
+    if (shouldShow) set.delete(widgetId);
+    else set.add(widgetId);
+    layoutState.hiddenWidgets = Array.from(set);
+    saveLayout();
+    applyLayout();
+  }
+
   function applyLayout() {
     const grid = $('#workspace-grid');
     grid.classList.toggle('free-mode', Boolean(layoutState.freeMode));
-    $('#toggle-free-layout-btn').textContent = layoutState.freeMode ? 'Snap Grid Mode' : 'Free Drag Mode';
+    $('#toggle-free-layout-btn').textContent = layoutState.freeMode ? 'Snap to grid' : 'Free layout';
+    const hiddenSet = new Set(layoutState.hiddenWidgets || []);
 
     const widgetsById = new Map();
     $$('.board-widget').forEach((w) => widgetsById.set(w.dataset.widgetId, w));
@@ -1952,13 +2584,17 @@
       if (!placed) $('#col-center').appendChild(w);
     }
 
-    // Apply size presets or free-mode coords
+    // Apply size presets, visibility, or free-mode coords
     for (const [id, w] of widgetsById.entries()) {
-      w.classList.remove('widget-compact', 'widget-expanded', 'free-item');
+      w.classList.remove('widget-compact', 'widget-expanded', 'free-item', 'widget-removed');
       w.style.left = '';
       w.style.top = '';
       w.style.width = '';
       w.style.height = '';
+
+      if (hiddenSet.has(id)) {
+        w.classList.add('widget-removed');
+      }
 
       if (layoutState.freeMode) {
         w.classList.add('free-item');
@@ -1975,6 +2611,9 @@
         else if (sz === 'expanded') w.classList.add('widget-expanded');
       }
     }
+
+    renderWidgetToggles();
+    renderDeskDock();
   }
 
   function captureCurrentRectsBeforeFreeMode() {
@@ -1993,24 +2632,270 @@
     });
   }
 
+  const WIDGET_DOT_MATRICES = {
+    stickies: [
+      '01111111110', '01111111110', '01100000110', '01101110110', '01100000110',
+      '01101100110', '01100000110', '01111111000', '01111110000', '01111100000', '00000000000',
+    ],
+    whiteboard: [
+      '00000000000', '01111001110', '01001010001', '01001010001', '01111001110',
+      '00000000000', '00000100000', '00001110000', '00011111000', '00111111100', '00000000000',
+    ],
+    schedule: [
+      '00100000100', '01111111110', '01000000010', '01011011010', '01011011010',
+      '01000000010', '01011011010', '01011011010', '01000000010', '01111111110', '00000000000',
+    ],
+    todos: [
+      '00000000000', '00000000010', '00000000110', '00000001100', '01000011000',
+      '01100110000', '00111100000', '00011000000', '00000000000', '01111111110', '00000000000',
+    ],
+    files: [
+      '00111111000', '00100001100', '00100000110', '00101110110', '00100000110',
+      '00101111110', '00100000110', '00101111110', '00100000110', '00111111110', '00000000000',
+    ],
+    pool: [
+      '00000000000', '01100000000', '01111000000', '01111110000', '01111111100',
+      '01111111110', '01111111100', '01111110000', '01111000000', '01100000000', '00000000000',
+    ],
+    workflow: [
+      '00001110000', '00001010000', '00001110000', '00000100000', '01100100110',
+      '01111111110', '01100100110', '00000100000', '00001110000', '00001010000', '00001110000',
+    ],
+    discussion: [
+      '00111111100', '01111111110', '01100000110', '01101110110', '01100000110',
+      '01111111110', '00111111100', '00111000000', '00110000000', '00100000000', '00000000000',
+    ],
+    kpis: [
+      '00000000000', '00000000110', '00000000110', '00001100110', '00001100110',
+      '01101100110', '01101100110', '01101100110', '01101100110', '11111111111', '00000000000',
+    ],
+    meeting: [
+      '00000000000', '01111110000', '01000010010', '01011010110', '01011011110',
+      '01000010110', '01111110010', '00000000000', '00111111100', '00000000000', '00000000000',
+    ],
+  };
+
+  let closedWidgetCovers = (() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('cg_closed_covers') || '[]');
+      return new Set(Array.isArray(raw) ? raw : []);
+    } catch {
+      return new Set();
+    }
+  })();
+
+  function saveClosedCovers() {
+    localStorage.setItem('cg_closed_covers', JSON.stringify(Array.from(closedWidgetCovers)));
+  }
+
+  function setWidgetCoverClosed(widgetId, isClosed) {
+    const widget = $(`.board-widget[data-widget-id="${widgetId}"]`);
+    if (!widget) return;
+    if (isClosed) closedWidgetCovers.add(widgetId);
+    else closedWidgetCovers.delete(widgetId);
+    saveClosedCovers();
+    widget.classList.toggle('cover-closed', isClosed);
+    widget.style.transform = '';
+    updateToggleAllCoversBtn();
+  }
+
+  function updateToggleAllCoversBtn() {
+    const btn = $('#toggle-all-covers-btn');
+    if (!btn) return;
+    const anyOpen = !bookCoverOpen || $$('.board-widget.has-cover').some((w) => !w.classList.contains('cover-closed'));
+    btn.textContent = anyOpen ? 'Close covers' : 'Open covers';
+  }
+
+  function setupWidgetCovers() {
+    const year = String(new Date().getFullYear());
+    $$('.board-widget').forEach((widget) => {
+      const id = widget.dataset.widgetId;
+      if (!id || id === 'book') return;
+      if (widget.querySelector('.widget-front-cover')) return;
+
+      widget.classList.add('has-cover');
+      if (closedWidgetCovers.has(id)) {
+        widget.classList.add('cover-closed');
+      }
+
+      const matrix = WIDGET_DOT_MATRICES[id] || PASSPORT_DOT_MATRIX;
+      const emblem = el('div', { class: 'cover-dot-emblem', 'aria-hidden': 'true' });
+      for (const row of matrix) {
+        for (const ch of row) {
+          emblem.appendChild(el('span', { class: `emblem-dot ${ch === '1' ? 'on' : 'off'}` }));
+        }
+      }
+
+      const dapple = el('div', { class: 'cover-dappled-light', 'aria-hidden': 'true' });
+      const cover = el(
+        'div',
+        {
+          class: 'widget-front-cover',
+          role: 'button',
+          tabindex: '0',
+          title: `Click to open ${WIDGET_LABELS[id] || id}`,
+        },
+        [
+          el('div', { class: 'cover-pebble-tex', 'aria-hidden': 'true' }),
+          el('div', { class: 'cover-spine-crease', 'aria-hidden': 'true' }),
+          dapple,
+          el('div', { class: 'cover-top-meta' }, [
+            el('span', { text: 'CG STUDIO' }),
+            el('span', { text: year }),
+          ]),
+          el('h3', { class: 'cover-book-title', text: (WIDGET_LABELS[id] || id).toUpperCase() }),
+          emblem,
+          el('div', { class: 'cover-bottom-meta' }, [
+            el('span', { class: 'cover-owner', text: 'COMMON GROUND' }),
+          ]),
+        ]
+      );
+
+      cover.addEventListener('click', () => setWidgetCoverClosed(id, false));
+      cover.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          setWidgetCoverClosed(id, false);
+        }
+      });
+      cover.addEventListener('mousemove', (e) => {
+        if (!widget.classList.contains('cover-closed')) return;
+        const r = cover.getBoundingClientRect();
+        const nx = (e.clientX - r.left) / r.width - 0.5;
+        const ny = (e.clientY - r.top) / r.height - 0.5;
+        cover.style.transform = `perspective(1200px) rotateX(${(-ny * 6).toFixed(2)}deg) rotateY(${(nx * 8).toFixed(2)}deg)`;
+        dapple.style.transform = `translate(${(-nx * 12).toFixed(1)}px, ${(-ny * 12).toFixed(1)}px)`;
+      });
+      cover.addEventListener('mouseleave', () => {
+        cover.style.transform = '';
+        dapple.style.transform = '';
+      });
+
+      widget.appendChild(cover);
+    });
+    updateToggleAllCoversBtn();
+  }
+
+  function setPanelSize(id, size) {
+    layoutState.sizes = { ...(layoutState.sizes || {}), [id]: size };
+    saveLayout();
+    applyLayout();
+  }
+
+  // Moves a panel without dragging, so the board can be arranged by keyboard and on touch screens
+  function movePanel(id, direction) {
+    const names = ['left', 'center', 'right'];
+    const columns = layoutState.columns;
+    const from = names.find((name) => (columns[name] || []).includes(id));
+    if (!from) return;
+    const hidden = new Set(layoutState.hiddenWidgets || []);
+    const list = columns[from];
+    const at = list.indexOf(id);
+    if (direction === 'up' || direction === 'down') {
+      const step = direction === 'up' ? -1 : 1;
+      let to = at + step;
+      while (list[to] && hidden.has(list[to])) to += step;
+      if (!list[to]) return;
+      list.splice(at, 1);
+      list.splice(to, 0, id);
+    } else {
+      const target = names[names.indexOf(from) + (direction === 'left' ? -1 : 1)];
+      if (!target) return;
+      list.splice(at, 1);
+      columns[target].unshift(id);
+    }
+    saveLayout();
+    applyLayout();
+    $(`.board-widget[data-widget-id="${id}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
+  let maximizedId = '';
+  function setMaximized(id) {
+    const before = maximizedId;
+    maximizedId = id || '';
+    $$('.board-widget').forEach((w) => w.classList.toggle('widget-max', w.dataset.widgetId === maximizedId));
+    document.body.classList.toggle('has-max', Boolean(maximizedId));
+    drawWorkflow();
+    if (!maximizedId && before) $(`.board-widget[data-widget-id="${before}"] .panel-menu-btn`)?.focus({ preventScroll: true });
+  }
+
+  // Opens, uncovers and scrolls to a panel (used by search)
+  function revealPanel(id) {
+    if (maximizedId && maximizedId !== id) setMaximized('');
+    const onDesk = document.body.classList.contains('view-desk');
+    if (!onDesk && (layoutState.hiddenWidgets || []).includes(id)) toggleWidgetVisibility(id, true);
+    if (id === 'book') setBookCoverOpen(true);
+    else setWidgetCoverClosed(id, false);
+    const widget = $(`.board-widget[data-widget-id="${id}"]`);
+    if (!widget) return null;
+    if (CG.openOnDesk?.(id)) return widget;
+    widget.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    widget.classList.remove('panel-flash');
+    void widget.offsetWidth;
+    widget.classList.add('panel-flash');
+    return widget;
+  }
+
+  function openPanelMenu(id, anchor) {
+    const names = ['left', 'center', 'right'];
+    const column = names.findIndex((name) => (layoutState.columns[name] || []).includes(id));
+    const size = layoutState.sizes?.[id] || 'normal';
+    const isMax = maximizedId === id;
+    const isBook = id === 'book';
+    const onDesk = document.body.classList.contains('view-desk');
+    const canArrange = !layoutState.freeMode && !isMax && !onDesk;
+    CGUI.menu(
+      anchor,
+      [
+        isBook ? null : { label: isMax ? 'Exit full screen' : 'Full screen', icon: isMax ? 'shrink' : 'expand', onSelect: () => setMaximized(isMax ? '' : id) },
+        ...(canArrange
+          ? [
+              isBook ? null : { label: size === 'compact' ? 'Standard height' : 'Compact height', icon: 'swap', onSelect: () => setPanelSize(id, size === 'compact' ? 'normal' : 'compact') },
+              isBook ? null : 'separator',
+              { label: 'Move up', icon: 'up', onSelect: () => movePanel(id, 'up') },
+              { label: 'Move down', icon: 'down', onSelect: () => movePanel(id, 'down') },
+              column > 0 ? { label: 'Move left', icon: 'left', onSelect: () => movePanel(id, 'left') } : null,
+              column < 2 ? { label: 'Move right', icon: 'right', onSelect: () => movePanel(id, 'right') } : null,
+            ]
+          : []),
+        onDesk ? null : 'separator',
+        isBook ? { label: 'Export as CSV', icon: 'download', onSelect: () => $('#accounts-export-link').click() } : null,
+        isBook && state.books.length > 1 ? { label: 'Delete this book…', icon: 'trash', danger: true, onSelect: () => $('#delete-book-btn').click() } : null,
+        isMax || onDesk ? null : { label: 'Close cover', icon: 'book', onSelect: () => (isBook ? setBookCoverOpen(false) : setWidgetCoverClosed(id, true)) },
+        onDesk ? null : {
+          label: 'Hide panel',
+          icon: 'eyeOff',
+          onSelect: () => {
+            setMaximized('');
+            toggleWidgetVisibility(id, false);
+            showToast(`${WIDGET_LABELS[id] || id} hidden`, { actionLabel: 'Undo', onAction: () => toggleWidgetVisibility(id, true) });
+          },
+        },
+      ],
+      { label: `${WIDGET_LABELS[id] || id} options` }
+    );
+  }
+
   function setupWorkspaceRearrange() {
     let draggedWidgetId = null;
 
     $$('.board-widget').forEach((widget) => {
+      const id = widget.dataset.widgetId;
       const grip = widget.querySelector('.drag-grip');
-      const resizeBtn = widget.querySelector('.resize-step-btn');
+      const actionsBar = widget.querySelector('.widget-actions') || widget.querySelector('.book-header-controls');
 
-      if (resizeBtn) {
-        resizeBtn.addEventListener('click', () => {
-          const id = widget.dataset.widgetId;
-          const order = ['normal', 'expanded', 'compact'];
-          const cur = layoutState.sizes?.[id] || 'normal';
-          const next = order[(order.indexOf(cur) + 1) % order.length];
-          layoutState.sizes = layoutState.sizes || {};
-          layoutState.sizes[id] = next;
-          saveLayout();
-          applyLayout();
-        });
+      if (actionsBar && !actionsBar.querySelector('.panel-menu-btn')) {
+        actionsBar.appendChild(
+          el('button', {
+            type: 'button',
+            class: 'icon-btn panel-menu-btn',
+            title: `${WIDGET_LABELS[id] || id} options`,
+            'aria-haspopup': 'menu',
+            'aria-expanded': 'false',
+            icon: 'more',
+            onclick: (e) => openPanelMenu(id, e.currentTarget),
+          })
+        );
       }
 
       if (!grip) return;
@@ -2194,7 +3079,7 @@
     const titleInput = $('#doc-title-input').value.trim();
     for (const file of files) {
       try {
-        const res = await fetch('/api/documents/upload', {
+        const res = await reach('/api/documents/upload', {
           method: 'POST',
           headers: {
             'Content-Type': file.type || 'application/octet-stream',
@@ -2221,7 +3106,7 @@
     const title = $('#reel-title-input').value.trim() || file.name;
     try {
       showToast(`Uploading ${file.name}...`);
-      const res = await fetch('/api/reels/upload', {
+      const res = await reach('/api/reels/upload', {
         method: 'POST',
         headers: {
           'Content-Type': file.type || 'video/mp4',
@@ -2263,12 +3148,12 @@
       const files = (state.files || []).filter((f) => f.projectId === todo.projectId || true);
       if (files.length) {
         const g = el('optgroup', { label: 'Shared docs & slides' });
-        files.forEach((f) => g.appendChild(el('option', { value: `file:${f.id}`, text: `${f.kind === 'deck' ? '📊' : '📝'} ${f.title}` })));
+        files.forEach((f) => g.appendChild(el('option', { value: `file:${f.id}`, text: `${f.kind === 'deck' ? '[Deck]' : '[Doc]'} ${f.title}` })));
         sel.appendChild(g);
       }
       if ((state.documents || []).length) {
         const g = el('optgroup', { label: 'Uploaded files' });
-        state.documents.forEach((d) => g.appendChild(el('option', { value: `doc:${d.id}`, text: `📄 ${d.title}` })));
+        state.documents.forEach((d) => g.appendChild(el('option', { value: `doc:${d.id}`, text: d.title })));
         sel.appendChild(g);
       }
     }
@@ -2334,6 +3219,10 @@
   const hubHandlers = new Map();
   const CG = (window.CG = {
     api,
+    reach,
+    myWork,
+    setTodoDone,
+    upcomingEvents,
     el,
     $,
     $$,
@@ -2344,6 +3233,32 @@
     authorBadge,
     formatRelativeTime,
     getActiveProject,
+    switchProject,
+    switchWorkspace,
+    revealPanel,
+    applyTheme,
+    applyDeskPreset,
+    openLightbox,
+    openWorkspaceModal,
+    openInviteModal,
+    deleteWithUndo,
+    describeDue,
+    formatMoney,
+    isoDate,
+    drawShapeItem,
+    redrawBoards() { renderWhiteboard(); drawWorkflow(); },
+    exitFullScreen() { if (maximizedId) setMaximized(''); },
+    setPlace(id) { if (deskPlace !== id) { deskPlace = id; sendPresenceHeartbeat(); } },
+    get bookBalance() { return $('#acc-net-balance')?.textContent || ''; },
+    get activeBook() { return getActiveBook(); },
+    canManage,
+    setActivePool,
+    switchBook,
+    selectCalendarDate,
+    setTodoFilter(name) { $(`#todo-filter-pills [data-filter="${name}"]`)?.click(); },
+    get workspaces() { return me.workspaces; },
+    get panelLabels() { return WIDGET_LABELS; },
+    get panelIcons() { return WIDGET_ICONS; },
     get state() { return state; },
     get activeUserId() { return activeUserId; },
     get activeProjectId() { return activeProjectId; },
@@ -2359,7 +3274,7 @@
       }
     },
   });
-  const FORWARDED_EVENTS = ['file_update', 'file_presence', 'meeting', 'rtc'];
+  const FORWARDED_EVENTS = ['alert', 'alerts_read', 'file_update', 'file_presence', 'meeting', 'rtc'];
 
   // =====================================================
   // WORKFLOW DESIGNER (per project, synced live)
@@ -2463,8 +3378,8 @@
       path.setAttribute('marker-end', 'url(#wf-arrowhead)');
       svg.appendChild(path);
     }
-    svg.style.width = `${Math.max(maxX + 40, $('#wf-canvas').clientWidth)}px`;
-    svg.style.height = `${Math.max(maxY + 40, $('#wf-canvas').clientHeight)}px`;
+    svg.style.width = maxX + 40 > $('#wf-canvas').clientWidth ? `${maxX + 40}px` : '100%';
+    svg.style.height = maxY + 40 > $('#wf-canvas').clientHeight ? `${maxY + 40}px` : '100%';
     $('#wf-hint').classList.toggle('hidden', wfDraft.nodes.length > 0);
 
     // Inspector
@@ -2523,10 +3438,10 @@
     };
     nodeEl.addEventListener('pointerup', end);
     nodeEl.addEventListener('pointercancel', end);
-    nodeEl.addEventListener('dblclick', () => {
+    nodeEl.addEventListener('dblclick', async () => {
       const node = wfDraft.nodes.find((n) => n.id === nodeEl.dataset.id);
       if (!node) return;
-      const next = prompt('Step name', node.label || '');
+      const next = await CGUI.prompt({ title: 'Rename step', value: node.label || '', maxLength: 80, confirmLabel: 'Rename' });
       if (next !== null) {
         node.label = next.trim().slice(0, 80);
         wfScheduleSave();
@@ -2536,9 +3451,7 @@
   }
 
   function bindWorkflowEvents() {
-    $$('[data-wf-add]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const kind = btn.dataset.wfAdd;
+    const addStep = (kind) => {
         const canvas = $('#wf-canvas');
         const count = wfDraft.nodes.length;
         const node = {
@@ -2558,13 +3471,23 @@
         wfSelectedId = node.id;
         wfScheduleSave();
         drawWorkflow();
-      });
-    });
+    };
+    $('#wf-add-btn').addEventListener('click', (e) =>
+      CGUI.menu(e.currentTarget, [
+        { label: 'Start', icon: 'play', onSelect: () => addStep('start') },
+        { label: 'Task', icon: 'square', onSelect: () => addStep('task') },
+        { label: 'Decision', icon: 'diamond', onSelect: () => addStep('decision') },
+        { label: 'Review', icon: 'check', onSelect: () => addStep('review') },
+        { label: 'End', icon: 'circle', onSelect: () => addStep('end') },
+      ], { label: 'Add a step' })
+    );
+    $('#wf-hint').appendChild(CGUI.emptyState({ icon: 'flow', title: 'Map out how work gets done', hint: 'Add steps, then connect them.', actionLabel: 'Add the first step', onAction: () => addStep('start') }));
     $('#wf-connect-btn').addEventListener('click', () => {
       wfLinkMode = !wfLinkMode;
       wfLinkFrom = '';
       $('#wf-connect-btn').classList.toggle('active', wfLinkMode);
-      showToast(wfLinkMode ? 'Link mode: click a step, then the step it leads to' : 'Link mode off');
+      $('#wf-connect-btn').setAttribute('aria-pressed', String(wfLinkMode));
+      if (wfLinkMode) showToast('Pick a step, then the step it leads to');
       drawWorkflow();
     });
     $('#wf-delete-btn').addEventListener('click', () => {
@@ -2599,14 +3522,30 @@
   // =====================================================
   // THEMES
   // =====================================================
-  const DARK_THEMES = new Set(['dark', 'forest']);
   function applyTheme(name) {
-    const theme = ['light', 'dark', 'ocean', 'forest', 'sunset', 'lavender'].includes(name) ? name : 'light';
-    document.documentElement.setAttribute('data-theme', DARK_THEMES.has(theme) ? 'dark' : 'light');
-    document.documentElement.setAttribute('data-palette', theme);
+    const theme = CGUI.applyThemeAttributes(name);
     localStorage.setItem('cg_theme', theme);
     $$('.theme-swatch').forEach((b) => b.classList.toggle('active', b.dataset.themeName === theme));
     if (typeof renderWhiteboard === 'function' && state.projects.length) renderWhiteboard();
+  }
+
+  const DESK_BACKGROUNDS = ['studio', 'cutting-mat', 'oak-table', 'walnut-table', 'corkboard', 'blueprint', 'dot-grid'];
+  const DESK_BOOK_PALETTES = {
+    studio: ['#2f57e6', '#0f766e', '#7c3aed'],
+    'cutting-mat': ['#2f57e6', '#0f766e', '#d9534f'],
+    'oak-table': ['#5c3a21', '#3f6212', '#b45309'],
+    'walnut-table': ['#242b2e', '#881337', '#9a3412'],
+    'corkboard': ['#0f766e', '#3730a3', '#c2410c'],
+    'blueprint': ['#0f172a', '#0369a1', '#1d4ed8'],
+    'dot-grid': ['#242b2e', '#f39c12', '#4f46e5'],
+  };
+
+  function applyDeskBg(name) {
+    const desk = DESK_BACKGROUNDS.includes(name) ? name : 'studio';
+    document.documentElement.setAttribute('data-desk', desk);
+    localStorage.setItem('cg_desk_bg', desk);
+    $$('.desk-swatch').forEach((b) => b.classList.toggle('active', b.dataset.deskName === desk));
+    if (state.books && state.books.length) renderAccountBook();
   }
 
   // =====================================================
@@ -2693,20 +3632,20 @@
     const t = music.tracks[music.index];
     $('#music-title').textContent = t ? t.title : 'No track';
     $('#music-sub').textContent = t ? t.sub : '';
-    $('#music-play-btn').textContent = music.playing ? '⏸' : '▶';
+    $('#music-play-btn').replaceChildren(CGUI.icon(music.playing ? 'pause' : 'play', 18));
     $('#music-disc').classList.toggle('spinning', music.playing);
     const list = $('#music-playlist');
     list.innerHTML = '';
     music.tracks.forEach((tr, i) => {
       list.appendChild(
         el('li', { class: i === music.index ? 'active' : '', onclick: () => playTrack(i) }, [
-          el('span', { text: `${tr.kind === 'ambient' ? '🌙' : '🎵'} ${tr.title}` }),
+          el('span', { text: tr.title }),
           tr.kind === 'ambient'
             ? null
             : el('button', {
                 type: 'button',
                 class: 'btn btn-ghost btn-sm',
-                text: '×',
+                icon: 'close',
                 title: 'Remove from playlist',
                 onclick: (e) => {
                   e.stopPropagation();
@@ -2853,12 +3792,24 @@
     fab.addEventListener('click', (e) => {
       e.stopPropagation();
       popover.classList.toggle('hidden');
+      fab.setAttribute('aria-expanded', String(!popover.classList.contains('hidden')));
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || document.querySelector('dialog[open]')) return;
+      if (!popover.classList.contains('hidden')) {
+        popover.classList.add('hidden');
+        fab.setAttribute('aria-expanded', 'false');
+        fab.focus();
+      } else if (maximizedId && !document.body.classList.contains('editor-open')) setMaximized('');
+      else if (!document.body.classList.contains('editor-open') && $('#call-overlay').classList.contains('hidden')) CG.closeOnDesk?.();
     });
     document.addEventListener('click', (e) => {
-      if (!popover.contains(e.target) && e.target !== fab) {
+      if (!popover.contains(e.target) && !fab.contains(e.target)) {
         popover.classList.add('hidden');
+        fab.setAttribute('aria-expanded', 'false');
       }
     });
+    $('#appbar-invite-btn').addEventListener('click', () => openInviteModal());
 
 
     // Layout Controls
@@ -2867,19 +3818,44 @@
       layoutState.freeMode = !layoutState.freeMode;
       saveLayout();
       applyLayout();
-      showToast(layoutState.freeMode ? 'Free Drag & Resize enabled!' : 'Snap Grid Mode enabled');
+      showToast(layoutState.freeMode ? 'Drag panels anywhere and resize them from the corner' : 'Panels snap to columns again');
     });
 
     $('#reset-layout-btn').addEventListener('click', () => {
       layoutState = structuredClone(DEFAULT_LAYOUT);
       saveLayout();
       applyLayout();
-      showToast('Workspace layout reset');
+      showToast('Layout reset');
     });
 
-    // Themes
-    applyTheme(localStorage.getItem('cg_theme') || 'light');
-    $$('.theme-swatch').forEach((btn) => btn.addEventListener('click', () => applyTheme(btn.dataset.themeName)));
+    $('#toggle-all-covers-btn').addEventListener('click', () => {
+      const anyOpen = !bookCoverOpen || $$('.board-widget.has-cover').some((w) => !w.classList.contains('cover-closed'));
+      const closeAll = anyOpen;
+      setBookCoverOpen(!closeAll);
+      $$('.board-widget.has-cover').forEach((w) => setWidgetCoverClosed(w.dataset.widgetId, closeAll));
+      updateToggleAllCoversBtn();
+    });
+
+    $$('.dock-preset-btn[data-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => applyDeskPreset(btn.dataset.preset));
+    });
+
+    // Themes & Desk Background
+    applyTheme(localStorage.getItem('cg_theme') || 'auto');
+    CGUI.systemDark.addEventListener('change', () => {
+      if (localStorage.getItem('cg_theme') === 'auto') applyTheme('auto');
+    });
+    $$('.theme-swatch').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        const name = btn.dataset.themeName;
+        applyTheme(name);
+        if (['ocean', 'sunset', 'lavender', 'forest'].includes(name)) {
+          applyDeskBg('dot-grid');
+        }
+      })
+    );
+    applyDeskBg(localStorage.getItem('cg_desk_bg') || 'studio');
+    $$('.desk-swatch').forEach((btn) => btn.addEventListener('click', () => applyDeskBg(btn.dataset.deskName)));
     bindWorkflowEvents();
     bindMusicEvents();
     bindGlobalDrop();
@@ -2892,23 +3868,25 @@
     // Add / Delete Book modal
     $('#add-project-btn').addEventListener('click', () => {
       $('#project-edit-id').value = '';
-      $('#project-modal-title').textContent = 'New Project Discussion';
-      $('#project-save-btn').textContent = 'Create Project';
+      $('#project-modal-title').textContent = 'New project';
+      $('#project-save-btn').textContent = 'Create project';
       $('#project-delete-btn').classList.add('hidden');
       $('#project-form').reset();
       $('#project-color-input').value = '#f39c12';
+      renderDeletedProjects(true);
       $('#project-modal').showModal();
     });
 
     $('#edit-project-btn').addEventListener('click', () => {
       const proj = getActiveProject();
       $('#project-edit-id').value = proj.id;
-      $('#project-modal-title').textContent = 'Edit Project';
-      $('#project-save-btn').textContent = 'Save Changes';
+      $('#project-modal-title').textContent = 'Edit project';
+      $('#project-save-btn').textContent = 'Save';
       $('#project-name-input').value = proj.name;
       $('#project-desc-input').value = proj.description || '';
       $('#project-color-input').value = proj.color || '#f39c12';
-      $('#project-delete-btn').classList.toggle('hidden', state.projects.length <= 1);
+      $('#project-delete-btn').classList.toggle('hidden', state.projects.length <= 1 || !canManage(proj));
+      renderDeletedProjects(false);
       $('#project-modal').showModal();
     });
     $('#close-project-modal').addEventListener('click', () => $('#project-modal').close());
@@ -2939,9 +3917,12 @@
     $('#project-delete-btn').addEventListener('click', async () => {
       const editId = $('#project-edit-id').value;
       if (!editId) return;
+      const name = state.projects.find((p) => p.id === editId)?.name || 'this project';
+      if (!(await CGUI.confirm({ title: `Delete “${name}”?`, message: 'It’s put away for everyone, with its messages, to-dos, notes, files and events. You can bring it all back later. Money stays in your account books.', confirmLabel: 'Delete project', danger: true }))) return;
       try {
         await api(`/api/projects/${editId}`, { method: 'DELETE' });
         $('#project-modal').close();
+        showToast(`Deleted “${name}”`, { actionLabel: 'Undo', duration: 8000, onAction: () => restoreProject(editId) });
       } catch (err) {
         showToast(err.message);
       }
@@ -2975,6 +3956,7 @@
     $('#delete-book-btn').addEventListener('click', async () => {
       const b = getActiveBook();
       if (state.books.length <= 1) return;
+      if (!(await CGUI.confirm({ title: `Delete “${b.name}”?`, message: `Its entries move to “${state.books.find((x) => x.id !== b.id)?.name}”. This can’t be undone.`, confirmLabel: 'Delete book', danger: true }))) return;
       try {
         await api(`/api/books/${b.id}`, { method: 'DELETE' });
         showToast(`Deleted book "${b.name}"`);
@@ -3138,7 +4120,7 @@
       const width = Number($('#wb-width').value) || 3;
 
       if (wbTool === 'text') {
-        const label = prompt('Enter text for whiteboard:');
+        const label = await CGUI.prompt({ title: 'Add text', placeholder: 'What should it say?', confirmLabel: 'Add', maxLength: 200 });
         if (!label || !label.trim()) return;
         try {
           await api('/api/whiteboard', {
@@ -3171,9 +4153,9 @@
       wbCurrent = getCanvasCoords(wbCanvas, e);
       const color = $('#wb-color').value;
       const width = Number($('#wb-width').value) || 3;
-      if (wbTool === 'pen') {
+      if (wbTool === 'pen' || wbTool === 'eraser') {
         wbPenPoints.push(wbCurrent);
-        renderWhiteboard({ type: 'pen', color, width, points: wbPenPoints });
+        renderWhiteboard({ type: wbTool, color, width, points: wbPenPoints });
       } else {
         renderWhiteboard({
           type: wbTool,
@@ -3193,8 +4175,8 @@
       try { wbCanvas.releasePointerCapture(e.pointerId); } catch {}
       const color = $('#wb-color').value;
       const width = Number($('#wb-width').value) || 3;
-      const payload = wbTool === 'pen'
-        ? { projectId: activeProjectId, type: 'pen', color, width, points: wbPenPoints }
+      const payload = (wbTool === 'pen' || wbTool === 'eraser')
+        ? { projectId: activeProjectId, type: wbTool, color, width, points: wbPenPoints }
         : {
             projectId: activeProjectId,
             type: wbTool,
@@ -3223,7 +4205,12 @@
       }
     });
 
+    new ResizeObserver(() => renderWhiteboard()).observe(wbCanvas);
+
     $('#wb-clear-btn').addEventListener('click', async () => {
+      const marks = (state.whiteboard?.[activeProjectId] || []).length;
+      if (!marks) return;
+      if (!(await CGUI.confirm({ title: 'Clear the whiteboard?', message: 'Everything drawn here is erased for everyone. This can’t be undone.', confirmLabel: 'Clear', danger: true }))) return;
       try {
         await api('/api/whiteboard/clear', {
           method: 'POST',
@@ -3307,48 +4294,69 @@
     });
 
     // Calendar
-    $('#sch-date').value = selectedDate;
     $('#cal-prev-btn').addEventListener('click', () => { calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() - 1, 1); renderSchedule(); });
     $('#cal-next-btn').addEventListener('click', () => { calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + 1, 1); renderSchedule(); });
     $('#cal-today-btn').addEventListener('click', () => selectCalendarDate(isoDate(new Date())));
-    $('#toggle-schedule-form-btn').addEventListener('click', () => {
-      $('#schedule-form').classList.toggle('hidden');
-      if (!$('#schedule-form').classList.contains('hidden')) $('#sch-title').focus();
-    });
-    $('#cancel-schedule-form-btn').addEventListener('click', () => $('#schedule-form').classList.add('hidden'));
-    $('#schedule-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      try {
-        await api('/api/schedule', {
-          method: 'POST',
-          body: JSON.stringify({
-            projectId: activeProjectId,
-            date: $('#sch-date').value,
-            time: $('#sch-time').value,
-            title: $('#sch-title').value.trim(),
-            subtitle: $('#sch-subtitle').value.trim(),
-          }),
-        });
-        $('#sch-title').value = '';
-        $('#sch-subtitle').value = '';
-        $('#schedule-form').classList.add('hidden');
-      } catch (err) {
-        showToast(err.message);
-      }
-    });
+    $('#new-event-btn').addEventListener('click', () => CG.editEvent({ date: selectedDate }));
 
-    // Account Book
-    $('#acc-date').value = new Date().toISOString().slice(0, 10);
+    // Account Book (3D cover open/close, tilt, page turn)
+    const bookEl = $('#ledger-book');
+    const coverEl = $('#book-front-cover');
+    if (coverEl && bookEl) {
+      coverEl.addEventListener('click', () => setBookCoverOpen(true));
+      coverEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          setBookCoverOpen(true);
+        }
+      });
+      coverEl.addEventListener('mousemove', (e) => {
+        if (bookCoverOpen) return;
+        const r = coverEl.getBoundingClientRect();
+        const nx = (e.clientX - r.left) / r.width - 0.5;
+        const ny = (e.clientY - r.top) / r.height - 0.5;
+        bookEl.style.transform = `perspective(1500px) rotateX(${(-ny * 8).toFixed(2)}deg) rotateY(${(nx * 10).toFixed(2)}deg)`;
+        const light = coverEl.querySelector('.cover-dappled-light');
+        if (light) {
+          light.style.transform = `translate(${(-nx * 14).toFixed(1)}px, ${(-ny * 14).toFixed(1)}px)`;
+        }
+      });
+      coverEl.addEventListener('mouseleave', () => {
+        bookEl.style.transform = '';
+        const light = coverEl.querySelector('.cover-dappled-light');
+        if (light) light.style.transform = '';
+      });
+    }
+    const closeCoverBtn = $('#close-book-cover-btn');
+    if (closeCoverBtn) {
+      closeCoverBtn.addEventListener('click', () => setBookCoverOpen(false));
+    }
+
+    function animateBookPageTurn(direction) {
+      const ruled = $('.book-ruled-area');
+      if (!ruled) return;
+      const cls = direction === 'prev' ? 'page-turn-prev' : 'page-turn-next';
+      ruled.classList.remove('page-turn-next', 'page-turn-prev');
+      void ruled.offsetWidth;
+      ruled.classList.add(cls);
+    }
+
+    $('#acc-date').value = isoDate(new Date());
     $('#accounts-scope-btn').addEventListener('click', () => {
       accountsProjectOnly = !accountsProjectOnly;
       bookPage = 1;
       renderAccountBook();
     });
     $('#book-prev-btn').addEventListener('click', () => {
-      if (bookPage > 1) { bookPage -= 1; renderAccountBook(); }
+      if (bookPage > 1) {
+        bookPage -= 1;
+        animateBookPageTurn('prev');
+        renderAccountBook();
+      }
     });
     $('#book-next-btn').addEventListener('click', () => {
       bookPage += 1;
+      animateBookPageTurn('next');
       renderAccountBook();
     });
     $('#account-cancel-edit-btn').addEventListener('click', resetAccountForm);
@@ -3370,10 +4378,10 @@
       try {
         if (editId) {
           await api(`/api/accounts/${editId}`, { method: 'PATCH', body: JSON.stringify(payload) });
-          showToast('Book entry updated');
+          showToast('Entry saved');
         } else {
           await api('/api/accounts', { method: 'POST', body: JSON.stringify(payload) });
-          showToast(`Written to "${activeBook.name}"`);
+          showToast(`Added to ${activeBook.name}`);
         }
         bookPage = 1;
         resetAccountForm();
@@ -3387,6 +4395,7 @@
   }
 
   setActivePool(activePool);
+  setupWidgetCovers();
   setupWorkspaceRearrange();
   applyLayout();
   bindEvents();
@@ -3394,6 +4403,12 @@
   bindSubmissionEvents();
   // Feature modules (office.js, meeting.js, team.js) load after this file
   document.addEventListener('DOMContentLoaded', () => CG.emit('ready'));
-  boot().catch((err) => showToast(err.message));
+  boot()
+    .catch((err) => showToast(err.message))
+    .finally(() => document.body.classList.remove('booting'));
   setInterval(sendPresenceHeartbeat, 20000);
+  // Relative times ("5m ago") would otherwise go stale on a quiet board
+  setInterval(() => {
+    if (!document.hidden && state.projects.length && !document.activeElement?.closest('.board-widget')) renderAll();
+  }, 60000);
 })();
