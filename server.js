@@ -912,12 +912,15 @@ function createApp({ dataDir, publicDir }) {
         let entries = snap.accounts;
         if (filterProjId) entries = entries.filter((a) => a.projectId === filterProjId);
         if (filterBookId) entries = entries.filter((a) => a.bookId === filterBookId);
-        const header = ['Date', 'Book', 'Project', 'Type', 'Description', 'Category', 'Amount', 'Currency', 'Member', 'Notes', 'RecordedBy'];
+        const header = ['Date', 'Book', 'Project', 'Type', 'DebitAccount', 'CreditAccount', 'LF', 'Description', 'Category', 'Amount', 'Currency', 'Member', 'Notes', 'RecordedBy'];
         const rows = entries.map((a) => [
           a.date,
           bookMap.get(a.bookId) || 'Main Ledger',
           projMap.get(a.projectId) || 'General',
           a.type,
+          a.debitAccount || '',
+          a.creditAccount || '',
+          a.lf || '',
           a.title,
           a.category,
           a.amount.toFixed(2),

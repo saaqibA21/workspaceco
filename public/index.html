@@ -130,6 +130,15 @@
 
   <!-- Main Rearrangeable Whiteboard Workspace -->
   <main class="workspace-grid" id="workspace-grid" tabindex="-1" aria-label="Workspace">
+    <div class="board-section-bar" id="board-section-bar">
+      <div class="board-section-info">
+        <strong id="board-section-title">Work</strong>
+        <span class="muted-text" id="board-section-hint">Overview, to-dos &amp; calendar</span>
+      </div>
+      <div class="board-section-controls">
+        <button type="button" class="btn btn-ghost btn-sm" id="collapse-all-btn" data-icon="chevronUp">Collapse all</button>
+      </div>
+    </div>
     <!-- COLUMN 1 (LEFT): STICKY NOTES (2-COL) + MEDIA POOL (IMAGES/DOCS/REELS) + TO-DO -->
     <div class="grid-column" data-col="left" id="col-left">
       <!-- Widget: Sticky Notes (2 rows / 2 columns on left) -->
@@ -566,87 +575,140 @@
                 </div>
               </div>
 
+              <div class="book-view-tabs" id="book-view-tabs" role="tablist" aria-label="Accounting sections">
+                <button type="button" class="book-tab active" data-book-tab="journal" role="tab" aria-selected="true">Journal</button>
+                <button type="button" class="book-tab" data-book-tab="ledger" role="tab" aria-selected="false">Ledger</button>
+                <button type="button" class="book-tab" data-book-tab="trial" role="tab" aria-selected="false">Trial Balance</button>
+                <button type="button" class="book-tab" data-book-tab="statements" role="tab" aria-selected="false">Statements</button>
+              </div>
+
               <div class="book-summary-strip">
                 <div class="book-stat">
-                  <span>Money in</span>
+                  <span>Cash &amp; Bank</span>
+                  <strong id="acc-net-balance">$0.00</strong>
+                </div>
+                <div class="book-stat">
+                  <span>Revenue</span>
                   <strong class="ink-income" id="acc-total-income">$0.00</strong>
                 </div>
                 <div class="book-stat">
-                  <span>Money out</span>
+                  <span>Expenses</span>
                   <strong class="ink-expense" id="acc-total-expense">$0.00</strong>
                 </div>
                 <div class="book-stat">
-                  <span>Balance</span>
-                  <strong id="acc-net-balance">$0.00</strong>
+                  <span>Net Profit</span>
+                  <strong id="acc-net-profit">$0.00</strong>
                 </div>
               </div>
 
-              <div class="book-filter-row">
-                <input type="search" id="acc-search" placeholder="Filter entries" aria-label="Filter entries" />
-                <select id="acc-filter-type" aria-label="Filter type">
-                  <option value="all">In and out</option>
-                  <option value="income">Money in</option>
-                  <option value="expense">Money out</option>
-                </select>
-                <select id="acc-filter-member" aria-label="Filter member">
-                  <option value="all">Everyone</option>
-                </select>
-              </div>
-
-              <div class="book-ruled-area">
-                <div class="book-margin-line" aria-hidden="true"></div>
-                <table class="book-table">
-                  <thead>
-                    <tr>
-                      <th>Date</th>
-                      <th>Details</th>
-                      <th class="num-col">In</th>
-                      <th class="num-col">Out</th>
-                      <th class="actions-col"></th>
-                    </tr>
-                  </thead>
-                  <tbody id="accounts-tbody"></tbody>
-                </table>
-              </div>
-
-              <div class="book-pagination">
-                <button type="button" class="book-page-btn" id="book-prev-btn">‹ Prev</button>
-                <span id="book-page-indicator" class="book-page-num">Page 1 of 1</span>
-                <button type="button" class="book-page-btn" id="book-next-btn">Next ›</button>
-              </div>
-
-              <div class="book-members-strip" id="member-ledger-list"></div>
-
-              <form id="account-form" class="book-entry-form">
-                <div class="book-form-title">
-                  <span id="account-form-heading">New entry</span>
-                  <button type="button" class="book-link-btn hidden" id="account-cancel-edit-btn">Cancel</button>
-                </div>
-                <input type="hidden" id="account-edit-id" value="" />
-                <div class="book-form-grid">
-                  <select id="acc-type" aria-label="Entry type">
-                    <option value="expense">Money out</option>
-                    <option value="income">Money in</option>
+              <!-- VIEW 1: DOUBLE-ENTRY JOURNAL -->
+              <div class="book-tab-panel" id="book-panel-journal">
+                <div class="book-filter-row">
+                  <input type="search" id="acc-search" placeholder="Filter journal (account, narration…)" aria-label="Filter journal entries" />
+                  <select id="acc-filter-type" aria-label="Filter type">
+                    <option value="all">All entries</option>
+                    <option value="journal">Journal (Dr/Cr)</option>
+                    <option value="income">Receipts</option>
+                    <option value="expense">Payments</option>
                   </select>
-                  <input type="number" id="acc-amount" min="0.01" step="0.01" placeholder="Amount" required />
-                  <input type="date" id="acc-date" required />
-                  <input type="text" id="acc-title" placeholder="What was it for?" aria-label="Description" maxlength="160" required class="span-2" />
-                  <input type="text" id="acc-category" list="acc-category-list" placeholder="Category" maxlength="40" />
-                  <datalist id="acc-category-list">
-                    <option value="General"></option>
-                    <option value="Supplies"></option>
-                    <option value="Software"></option>
-                    <option value="Travel"></option>
-                    <option value="Utilities"></option>
-                    <option value="Client Payment"></option>
-                    <option value="Sales"></option>
-                    <option value="Reimbursement"></option>
-                  </datalist>
-                  <select id="acc-member" aria-label="Member"></select>
-                  <input type="text" id="acc-notes" placeholder="Notes or receipt number (optional)" maxlength="500" class="span-2" />
-                  <button type="submit" class="btn btn-accent btn-sm" id="account-submit-btn">Add entry</button>
+                  <select id="acc-filter-member" aria-label="Filter member">
+                    <option value="all">Everyone</option>
+                  </select>
                 </div>
-              </form>
+
+                <div class="book-ruled-area">
+                  <div class="book-margin-line" aria-hidden="true"></div>
+                  <table class="book-table book-journal-table">
+                    <thead>
+                      <tr>
+                        <th>Date</th>
+                        <th>Particulars</th>
+                        <th class="lf-col">L.F.</th>
+                        <th class="num-col">Dr.</th>
+                        <th class="num-col">Cr.</th>
+                        <th class="actions-col"></th>
+                      </tr>
+                    </thead>
+                    <tbody id="accounts-tbody"></tbody>
+                  </table>
+                </div>
+
+                <div class="book-pagination">
+                  <button type="button" class="book-page-btn" id="book-prev-btn">‹ Prev</button>
+                  <span id="book-page-indicator" class="book-page-num">Page 1 of 1</span>
+                  <button type="button" class="book-page-btn" id="book-next-btn">Next ›</button>
+                </div>
+
+                <div class="book-members-strip" id="member-ledger-list"></div>
+
+                <form id="account-form" class="book-entry-form">
+                  <div class="book-form-title">
+                    <span id="account-form-heading">New journal entry</span>
+                    <div class="journal-quick-presets" id="journal-quick-presets">
+                      <button type="button" class="journal-preset-chip" data-dr="Cash A/c" data-cr="Sales A/c" data-title="Cash sales">Sale</button>
+                      <button type="button" class="journal-preset-chip" data-dr="Purchases A/c" data-cr="Cash A/c" data-title="Goods purchased">Purchase</button>
+                      <button type="button" class="journal-preset-chip" data-dr="General Expenses A/c" data-cr="Cash A/c" data-title="">Expense</button>
+                      <button type="button" class="journal-preset-chip" data-dr="Plant A/c" data-cr="Bank A/c" data-title="Asset purchased">Asset</button>
+                      <button type="button" class="journal-preset-chip" data-dr="Cash A/c" data-cr="Capital A/c" data-title="Capital introduced">Capital</button>
+                    </div>
+                    <button type="button" class="book-link-btn hidden" id="account-cancel-edit-btn">Cancel</button>
+                  </div>
+                  <input type="hidden" id="account-edit-id" value="" />
+                  <datalist id="acc-accounts-list"></datalist>
+                  <div class="book-form-grid journal-form-grid">
+                    <input type="text" id="acc-debit" list="acc-accounts-list" placeholder="Debit A/c (Dr.) e.g. Plant A/c" aria-label="Debit account" maxlength="60" required />
+                    <input type="text" id="acc-credit" list="acc-accounts-list" placeholder="Credit A/c (Cr.) e.g. Bank A/c" aria-label="Credit account" maxlength="60" required />
+                    <input type="number" id="acc-amount" min="0.01" step="0.01" placeholder="Amount" aria-label="Amount" required />
+                    <input type="date" id="acc-date" aria-label="Date" required />
+                    <input type="text" id="acc-title" placeholder="Narration / particulars (e.g. Being plant bought)" aria-label="Narration" maxlength="160" class="span-2" />
+                    <input type="text" id="acc-lf" placeholder="L.F." aria-label="Ledger folio" maxlength="20" />
+                    <select id="acc-member" aria-label="Member"></select>
+                    <input type="text" id="acc-notes" placeholder="Notes / voucher ref (optional)" maxlength="500" class="span-2" />
+                    <button type="submit" class="btn btn-accent btn-sm" id="account-submit-btn">Post entry</button>
+                  </div>
+                </form>
+              </div>
+
+              <!-- VIEW 2: LEDGER T-ACCOUNTS (Dr. / Cr.) -->
+              <div class="book-tab-panel hidden" id="book-panel-ledger">
+                <div class="ledger-toolbar">
+                  <select id="ledger-account-filter" aria-label="Select ledger account">
+                    <option value="all">All accounts</option>
+                  </select>
+                  <span class="muted-text" id="ledger-account-count">0 accounts</span>
+                </div>
+                <div class="t-accounts-list" id="t-accounts-list"></div>
+              </div>
+
+              <!-- VIEW 3: TRIAL BALANCE -->
+              <div class="book-tab-panel hidden" id="book-panel-trial">
+                <div class="tb-header">
+                  <div>
+                    <strong>Trial Balance</strong>
+                    <span class="muted-text" id="tb-as-at">As at today</span>
+                  </div>
+                  <span class="tb-status-pill" id="tb-status-pill">Balanced</span>
+                </div>
+                <div class="book-ruled-area tb-ruled-area">
+                  <table class="book-table tb-table">
+                    <thead>
+                      <tr>
+                        <th>Particulars</th>
+                        <th class="lf-col">L.F.</th>
+                        <th class="num-col">Dr. Amount</th>
+                        <th class="num-col">Cr. Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody id="tb-tbody"></tbody>
+                    <tfoot id="tb-tfoot"></tfoot>
+                  </table>
+                </div>
+              </div>
+
+              <!-- VIEW 4: FINANCIAL STATEMENTS (P&L, BALANCE SHEET, CASH FLOW) -->
+              <div class="book-tab-panel hidden" id="book-panel-statements">
+                <div class="statements-grid" id="statements-grid"></div>
+              </div>
             </div>
           </div>
 
@@ -700,15 +762,22 @@
     </div>
   </main>
 
-  <!-- Floating Bottom Desk Dock (Presets + Quick Restore) -->
+  <!-- Floating Bottom Workspace Dock -->
   <nav class="desk-dock" id="desk-dock" aria-label="Workspace Dock">
-    <button type="button" class="dock-preset-btn dock-desk-btn" id="dock-desk-btn" data-icon="left">Desk</button>
-    <div class="dock-tools" id="dock-tools" role="group" aria-label="More tools"></div>
-    <div class="dock-presets" role="group" aria-label="Workspace view presets">
-      <button type="button" class="dock-preset-btn" data-preset="focus" title="Notes, whiteboard, discussion and account book">Focus</button>
-      <button type="button" class="dock-preset-btn" data-preset="planner" title="Notes, to-dos, account book and calendar">Planner</button>
-      <button type="button" class="dock-preset-btn active" data-preset="full" title="Every panel">Everything</button>
+    <div class="dock-mode-group" role="group" aria-label="Workspace mode">
+      <button type="button" class="dock-preset-btn dock-desk-btn" id="dock-desk-btn" data-icon="left">Desk</button>
+      <button type="button" class="dock-preset-btn" id="dock-board-btn" title="Organized grid view">Board</button>
     </div>
+    <span class="dock-sep" aria-hidden="true"></span>
+    <div class="dock-presets" role="tablist" aria-label="Workspace sections">
+      <button type="button" class="dock-preset-btn active" data-preset="work" role="tab" title="Overview, to-dos and calendar">Work</button>
+      <button type="button" class="dock-preset-btn" data-preset="create" role="tab" title="Notes, whiteboard, workflow and files">Create</button>
+      <button type="button" class="dock-preset-btn" data-preset="talk" role="tab" title="Discussion and meetings">Talk</button>
+      <button type="button" class="dock-preset-btn" data-preset="accounts" role="tab" title="Account book and ledgers">Accounts</button>
+      <button type="button" class="dock-preset-btn" data-preset="full" role="tab" title="All panels">All</button>
+    </div>
+    <span class="dock-sep dock-sep-end" aria-hidden="true"></span>
+    <div class="dock-tools" id="dock-tools" role="group" aria-label="Desk tools"></div>
     <div class="dock-hidden-pills" id="dock-hidden-pills"></div>
   </nav>
 
@@ -1231,6 +1300,7 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
   <script src="/smart.js"></script>
+  <script src="/accounting.js"></script>
   <script src="/app.js"></script>
   <script src="/office.js"></script>
   <script src="/meeting.js"></script>

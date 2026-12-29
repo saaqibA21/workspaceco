@@ -85,6 +85,7 @@
 
   const DEFAULT_LAYOUT = {
     freeMode: false,
+    preset: 'work',
     columns: {
       left: ['todos', 'stickies', 'files', 'pool'],
       center: ['kpis', 'whiteboard', 'discussion', 'workflow'],
@@ -92,16 +93,29 @@
     },
     sizes: {},
     freeRects: {},
-    hiddenWidgets: [],
+    hiddenWidgets: Object.keys(WIDGET_LABELS).filter((id) => !['todos', 'kpis', 'schedule'].includes(id)),
+    collapsedWidgets: [],
   };
 
   let layoutState = (() => {
     try {
-      const raw = localStorage.getItem('cg_layout_v5');
-      if (raw) {
-        const parsed = JSON.parse(raw);
+      const rawV6 = localStorage.getItem('cg_layout_v6');
+      if (rawV6) {
+        const parsed = JSON.parse(rawV6);
         if (parsed && parsed.columns) {
           return { ...structuredClone(DEFAULT_LAYOUT), ...parsed };
+        }
+      }
+      const rawV5 = localStorage.getItem('cg_layout_v5');
+      if (rawV5) {
+        const parsed = JSON.parse(rawV5);
+        if (parsed && parsed.columns) {
+          return {
+            ...structuredClone(DEFAULT_LAYOUT),
+            columns: parsed.columns,
+            freeRects: parsed.freeRects || {},
+            sizes: parsed.sizes || {},
+          };
         }
       }
     } catch {}
@@ -2241,7 +2255,256 @@
     }
   }
 
-  // RIGHT: MULTI-BOOK ACCOUNT LEDGER WITH CIRCULAR BOOK ICONS
+  // RIGHT: MULTI-BOOK DOUBLE-ENTRY ACCOUNT JOURNAL, LEDGER, TRIAL BALANCE & STATEMENTS
+  let bookTab = sessionStorage.getItem('cg_book_tab') || 'journal';
+  let ledgerFilterAccount = 'all';
+
+  function setBookTab(tab) {
+    bookTab = ['journal', 'ledger', 'trial', 'statements'].includes(tab) ? tab : 'journal';
+    sessionStorage.setItem('cg_book_tab', bookTab);
+    $$('.book-tab[data-book-tab]').forEach((btn) => {
+      const on = btn.dataset.bookTab === bookTab;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-selected', String(on));
+    });
+    $('#book-panel-journal')?.classList.toggle('hidden', bookTab !== 'journal');
+    $('#book-panel-ledger')?.classList.toggle('hidden', bookTab !== 'ledger');
+    $('#book-panel-trial')?.classList.toggle('hidden', bookTab !== 'trial');
+    $('#book-panel-statements')?.classList.toggle('hidden', bookTab !== 'statements');
+  }
+
+  function renderLedgerTAccounts(ledgers) {
+    const filterSel = $('#ledger-account-filter');
+    const host = $('#t-accounts-list');
+    const countEl = $('#ledger-account-count');
+    if (!filterSel || !host) return;
+
+    const prev = filterSel.value || ledgerFilterAccount || 'all';
+    filterSel.innerHTML = '';
+    filterSel.appendChild(el('option', { value: 'all', text: 'All accounts' }));
+    for (const acc of ledgers) {
+      filterSel.appendChild(el('option', { value: acc.name, text: acc.name }));
+    }
+    ledgerFilterAccount = ledgers.some((a) => a.name === prev) ? prev : 'all';
+    filterSel.value = ledgerFilterAccount;
+
+    const shown = ledgerFilterAccount === 'all'
+      ? ledgers
+      : ledgers.filter((a) => a.name === ledgerFilterAccount);
+
+    if (countEl) countEl.textContent = `${shown.length} account${shown.length === 1 ? '' : 's'}`;
+    host.innerHTML = '';
+
+    if (shown.length === 0) {
+      host.appendChild(el('div', { class: 'empty-state', text: 'No ledger accounts yet. Post a journal entry first.' }));
+      return;
+    }
+
+    for (const acc of shown) {
+      const drSide = [...acc.drRows];
+      const crSide = [...acc.crRows];
+      if (acc.side === 'cr') {
+        drSide.push({ date: '', particulars: 'To Balance c/d', jf: '', amount: acc.closingBalance, isBalance: true });
+      } else if (acc.side === 'dr') {
+        crSide.push({ date: '', particulars: 'By Balance c/d', jf: '', amount: acc.closingBalance, isBalance: true });
+      }
+
+      const rowCount = Math.max(drSide.length, crSide.length, 1);
+      const tbody = el('tbody');
+      for (let i = 0; i < rowCount; i++) {
+        const d = drSide[i];
+        const c = crSide[i];
+        tbody.appendChild(
+          el('tr', {}, [
+            el('td', { class: 't-date', text: d?.date ? shortDate(new Date(`${d.date}T00:00:00`)) : '' }),
+            el('td', { class: `t-part ${d?.isBalance ? 't-bal-line' : ''}`, title: d?.narration || '', text: d ? d.particulars : '' }),
+            el('td', { class: 't-jf', text: d?.jf || '' }),
+            el('td', { class: `num-col ${d?.isBalance ? 't-bal-line' : ''}`, text: d ? formatMoney(d.amount) : '' }),
+            el('td', { class: 't-date t-split-start', text: c?.date ? shortDate(new Date(`${c.date}T00:00:00`)) : '' }),
+            el('td', { class: `t-part ${c?.isBalance ? 't-bal-line' : ''}`, title: c?.narration || '', text: c ? c.particulars : '' }),
+            el('td', { class: 't-jf', text: c?.jf || '' }),
+            el('td', { class: `num-col ${c?.isBalance ? 't-bal-line' : ''}`, text: c ? formatMoney(c.amount) : '' }),
+          ])
+        );
+      }
+
+      const tfoot = el('tfoot', {}, [
+        el('tr', { class: 't-total-row' }, [
+          el('td', { colspan: '3', text: 'Total' }),
+          el('td', { class: 'num-col', text: formatMoney(acc.balancedTotal) }),
+          el('td', { colspan: '3', class: 't-split-start', text: 'Total' }),
+          el('td', { class: 'num-col', text: formatMoney(acc.balancedTotal) }),
+        ]),
+      ]);
+
+      host.appendChild(
+        el('article', { class: 't-account-card' }, [
+          el('div', { class: 't-account-title' }, [
+            el('span', { class: 't-side-tag', text: 'Dr.' }),
+            el('strong', { text: acc.name }),
+            el('span', { class: 't-side-tag', text: 'Cr.' }),
+          ]),
+          el('div', { class: 't-account-scroll' }, [
+            el('table', { class: 't-account-table' }, [
+              el('thead', {}, [
+                el('tr', {}, [
+                  el('th', { text: 'Date' }),
+                  el('th', { text: 'Particulars' }),
+                  el('th', { class: 't-jf', text: 'JF' }),
+                  el('th', { class: 'num-col', text: 'Amount' }),
+                  el('th', { class: 't-split-start', text: 'Date' }),
+                  el('th', { text: 'Particulars' }),
+                  el('th', { class: 't-jf', text: 'JF' }),
+                  el('th', { class: 'num-col', text: 'Amount' }),
+                ]),
+              ]),
+              tbody,
+              tfoot,
+            ]),
+          ]),
+        ])
+      );
+    }
+  }
+
+  function renderTrialBalance(tb) {
+    const tbody = $('#tb-tbody');
+    const tfoot = $('#tb-tfoot');
+    const statusPill = $('#tb-status-pill');
+    const asAtEl = $('#tb-as-at');
+    if (!tbody || !tfoot) return;
+
+    if (asAtEl) {
+      asAtEl.textContent = `As at ${new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`;
+    }
+    if (statusPill) {
+      statusPill.textContent = tb.rows.length === 0 ? 'Empty' : tb.balanced ? 'Balanced' : 'Unbalanced';
+      statusPill.classList.toggle('is-balanced', tb.rows.length > 0 && tb.balanced);
+      statusPill.classList.toggle('is-unbalanced', tb.rows.length > 0 && !tb.balanced);
+    }
+
+    tbody.innerHTML = '';
+    tfoot.innerHTML = '';
+
+    if (tb.rows.length === 0) {
+      tbody.appendChild(el('tr', {}, [el('td', { colspan: '4', class: 'empty-state', text: 'No balances yet. Post a journal entry first.' })]));
+      return;
+    }
+
+    for (const row of tb.rows) {
+      tbody.appendChild(
+        el('tr', {}, [
+          el('td', {}, [
+            el('button', {
+              type: 'button',
+              class: 'tb-account-link',
+              title: `Open ${row.name} ledger`,
+              text: row.name,
+              onclick: () => {
+                ledgerFilterAccount = row.name;
+                setBookTab('ledger');
+                renderAccountBook();
+              },
+            }),
+          ]),
+          el('td', { class: 'lf-col', text: row.lf || '' }),
+          el('td', { class: 'num-col', text: row.dr > 0 ? formatMoney(row.dr) : '' }),
+          el('td', { class: 'num-col', text: row.cr > 0 ? formatMoney(row.cr) : '' }),
+        ])
+      );
+    }
+
+    tfoot.appendChild(
+      el('tr', { class: 'tb-total-row' }, [
+        el('td', { colspan: '2', text: 'Total' }),
+        el('td', { class: 'num-col', text: formatMoney(tb.totalDr) }),
+        el('td', { class: 'num-col', text: formatMoney(tb.totalCr) }),
+      ])
+    );
+  }
+
+  function stmtRow(label, amount, cls = '') {
+    return el('div', { class: `stmt-row ${cls}` }, [
+      el('span', { text: label }),
+      el('strong', { text: amount }),
+    ]);
+  }
+
+  function renderStatements(stmt) {
+    const grid = $('#statements-grid');
+    if (!grid) return;
+    grid.innerHTML = '';
+
+    const { pnl, balanceSheet, cashFlow } = stmt;
+
+    // 1. Trading & Profit & Loss Account
+    const pnlBody = el('div', { class: 'stmt-body' }, [
+      el('div', { class: 'stmt-subhead', text: 'Trading Account' }),
+      stmtRow('Sales', formatMoney(pnl.sales)),
+      pnl.salesReturn ? stmtRow('Less: Sales Return', `-${formatMoney(pnl.salesReturn)}`) : null,
+      pnl.openingStock ? stmtRow('Opening Stock', formatMoney(pnl.openingStock)) : null,
+      pnl.purchases ? stmtRow('Purchases', formatMoney(pnl.purchases)) : null,
+      pnl.purchaseReturn ? stmtRow('Less: Purchase Return', `-${formatMoney(pnl.purchaseReturn)}`) : null,
+      pnl.directExpenses ? stmtRow('Direct Expenses', formatMoney(pnl.directExpenses)) : null,
+      stmtRow('Cost of Goods', formatMoney(pnl.costOfGoods)),
+      stmtRow(pnl.grossProfit >= 0 ? 'Gross Profit' : 'Gross Loss', formatMoney(Math.abs(pnl.grossProfit)), `stmt-total ${pnl.grossProfit >= 0 ? 'ink-income' : 'ink-expense'}`),
+      el('div', { class: 'stmt-subhead', text: 'Profit & Loss' }),
+      ...pnl.indirectIncomes.map((r) => stmtRow(r.name.replace(/\s*A\/c$/i, ''), `+${formatMoney(r.amount)}`, 'ink-income')),
+      ...pnl.indirectExpenses.map((r) => stmtRow(r.name.replace(/\s*A\/c$/i, ''), formatMoney(r.amount))),
+      stmtRow(pnl.netProfit >= 0 ? 'Net Profit' : 'Net Loss', formatMoney(Math.abs(pnl.netProfit)), `stmt-grand ${pnl.netProfit >= 0 ? 'ink-income' : 'ink-expense'}`),
+    ]);
+
+    // 2. Balance Sheet
+    const bsBody = el('div', { class: 'stmt-body' }, [
+      el('div', { class: 'stmt-subhead', text: 'Assets' }),
+      ...(balanceSheet.assets.length
+        ? balanceSheet.assets.map((a) => stmtRow(a.name.replace(/\s*A\/c$/i, ''), formatMoney(a.amount)))
+        : [stmtRow('No assets recorded', formatMoney(0), 'muted-text')]),
+      stmtRow('Total Assets', formatMoney(balanceSheet.totalAssets), 'stmt-total'),
+      el('div', { class: 'stmt-subhead', text: 'Liabilities & Equity' }),
+      ...balanceSheet.liabilities.map((l) => stmtRow(l.name.replace(/\s*A\/c$/i, ''), formatMoney(l.amount))),
+      stmtRow('Capital', formatMoney(balanceSheet.capital)),
+      balanceSheet.drawings ? stmtRow('Less: Drawings', `-${formatMoney(balanceSheet.drawings)}`) : null,
+      stmtRow(balanceSheet.netProfit >= 0 ? 'Add: Net Profit' : 'Less: Net Loss', formatMoney(balanceSheet.netProfit)),
+      stmtRow('Total Liabilities & Equity', formatMoney(balanceSheet.totalLiabilitiesAndEquity), 'stmt-grand'),
+    ]);
+
+    // 3. Cash Flow Statement
+    const signedMoney = (v) => (v > 0 ? `+${formatMoney(v)}` : v < 0 ? `-${formatMoney(Math.abs(v))}` : formatMoney(0));
+    const cfBody = el('div', { class: 'stmt-body' }, [
+      el('div', { class: 'stmt-subhead', text: 'Cash Movements' }),
+      stmtRow('Cash from Operating', signedMoney(cashFlow.operating), cashFlow.operating >= 0 ? 'ink-income' : 'ink-expense'),
+      stmtRow('Cash from Investing', signedMoney(cashFlow.investing), cashFlow.investing >= 0 ? 'ink-income' : 'ink-expense'),
+      stmtRow('Cash from Financing', signedMoney(cashFlow.financing), cashFlow.financing >= 0 ? 'ink-income' : 'ink-expense'),
+      stmtRow(cashFlow.netCashChange >= 0 ? 'Net increase in cash' : 'Net decrease in cash', signedMoney(cashFlow.netCashChange), 'stmt-total'),
+      stmtRow('Closing Cash & Bank', formatMoney(cashFlow.closingCash), 'stmt-grand'),
+    ]);
+
+    grid.append(
+      el('section', { class: 'stmt-card stmt-pnl' }, [
+        el('header', { class: 'stmt-head' }, [
+          el('strong', { text: 'Trading & Profit & Loss Account' }),
+          el('span', { text: 'P&L Statement' }),
+        ]),
+        pnlBody,
+      ]),
+      el('section', { class: 'stmt-card stmt-bs' }, [
+        el('header', { class: 'stmt-head' }, [
+          el('strong', { text: 'Balance Sheet' }),
+          el('span', { text: balanceSheet.balanced ? 'Assets = Liab. + Equity' : 'Position' }),
+        ]),
+        bsBody,
+      ]),
+      el('section', { class: 'stmt-card stmt-cf' }, [
+        el('header', { class: 'stmt-head' }, [
+          el('strong', { text: 'Cash Flow Statement' }),
+          el('span', { text: 'Liquidity' }),
+        ]),
+        cfBody,
+      ])
+    );
+  }
+
   function renderAccountBook() {
     const activeBook = getActiveBook();
     const activeDesk = document.documentElement.getAttribute('data-desk') || 'cutting-mat';
@@ -2295,43 +2558,60 @@
       (a) => a.bookId === activeBook.id && (!accountsProjectOnly || a.projectId === activeProjectId)
     );
 
-    let income = 0;
-    let expense = 0;
-    const perUser = new Map(state.users.map((u) => [u.id, { user: u, income: 0, expense: 0 }]));
-    for (const entry of scopedEntries) {
-      if (!perUser.has(entry.memberId)) {
-        perUser.set(entry.memberId, { user: getUser(entry.memberId), income: 0, expense: 0 });
-      }
-      const bucket = perUser.get(entry.memberId);
-      if (entry.type === 'income') {
-        income += entry.amount;
-        bucket.income += entry.amount;
-      } else {
-        expense += entry.amount;
-        bucket.expense += entry.amount;
+    const acct = window.CGAccounting;
+    const stmt = acct.buildStatements(scopedEntries);
+    const ledgers = acct.buildLedgers(scopedEntries);
+
+    // Autocomplete accounts list for Journal composer
+    const accListEl = $('#acc-accounts-list');
+    if (accListEl) {
+      accListEl.innerHTML = '';
+      for (const name of acct.listKnownAccounts(scopedEntries)) {
+        accListEl.appendChild(el('option', { value: name }));
       }
     }
 
-    $('#acc-total-income').textContent = formatMoney(income);
-    $('#acc-total-expense').textContent = formatMoney(expense);
-    $('#acc-net-balance').textContent = formatMoney(income - expense);
+    const revenueTotal = stmt.pnl.netSales + stmt.pnl.totalIndirectIncome;
+    const expenseTotal = stmt.pnl.costOfGoods + stmt.pnl.totalIndirectExpense;
+    $('#acc-total-income').textContent = formatMoney(revenueTotal);
+    $('#acc-total-expense').textContent = formatMoney(expenseTotal);
+    $('#acc-net-balance').textContent = formatMoney(stmt.cashFlow.closingCash);
+    const profitEl = $('#acc-net-profit');
+    if (profitEl) {
+      profitEl.textContent = formatMoney(stmt.pnl.netProfit);
+      profitEl.classList.toggle('ink-income', stmt.pnl.netProfit > 0);
+      profitEl.classList.toggle('ink-expense', stmt.pnl.netProfit < 0);
+    }
+
+    const perUser = new Map(state.users.map((u) => [u.id, { user: u, total: 0, count: 0 }]));
+    for (const entry of scopedEntries) {
+      if (!perUser.has(entry.memberId)) {
+        perUser.set(entry.memberId, { user: getUser(entry.memberId), total: 0, count: 0 });
+      }
+      const bucket = perUser.get(entry.memberId);
+      bucket.count += 1;
+      bucket.total += entry.type === 'expense' ? -entry.amount : entry.amount;
+    }
 
     const memberStrip = $('#member-ledger-list');
     memberStrip.innerHTML = '';
     for (const item of perUser.values()) {
-      if (!item.income && !item.expense) continue;
-      const net = item.income - item.expense;
+      if (!item.count) continue;
       memberStrip.appendChild(
         el('span', { class: 'member-ledger-pill' }, [
           authorBadge(item.user.id),
-          el('strong', {
-            class: net >= 0 ? 'ink-income' : 'ink-expense',
-            text: `${net >= 0 ? '+' : ''}${formatMoney(net)}`,
-          }),
+          el('span', { class: 'muted-text', text: `${item.count} ${item.count === 1 ? 'entry' : 'entries'}` }),
         ])
       );
     }
 
+    // Render secondary accounting tabs
+    renderLedgerTAccounts(ledgers);
+    renderTrialBalance(stmt.trialBalance);
+    renderStatements(stmt);
+    setBookTab(bookTab);
+
+    // Filter & render Double-Entry Journal table
     const q = ($('#acc-search').value || '').trim().toLowerCase();
     const typeFilter = $('#acc-filter-type').value || 'all';
     const memberFilter = $('#acc-filter-member').value || 'all';
@@ -2341,12 +2621,12 @@
         if (typeFilter !== 'all' && a.type !== typeFilter) return false;
         if (memberFilter !== 'all' && a.memberId !== memberFilter) return false;
         if (!q) return true;
-        return [a.title, a.category, a.notes].join(' ').toLowerCase().includes(q);
+        const legs = acct.resolveLegs(a);
+        return [a.title, a.category, a.notes, a.lf, legs.debitAccount, legs.creditAccount].join(' ').toLowerCase().includes(q);
       })
       .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
 
-    const filledPages = Math.max(1, Math.ceil(filtered.length / BOOK_PAGE_SIZE));
-    const totalPages = filledPages;
+    const totalPages = Math.max(1, Math.ceil(filtered.length / BOOK_PAGE_SIZE));
     $('#book-page-indicator').parentElement.classList.toggle('hidden', totalPages === 1);
     if (bookPage > totalPages) bookPage = totalPages;
     if (bookPage < 1) bookPage = 1;
@@ -2363,9 +2643,9 @@
       tbody.appendChild(
         el('tr', {}, [
           el('td', {
-            colspan: '5',
+            colspan: '6',
             class: 'empty-state',
-            text: scopedEntries.length ? 'No entries match these filters' : 'Nothing written yet. Add your first entry below.',
+            text: scopedEntries.length ? 'No journal entries match these filters' : 'No journal entries yet. Post your first entry below.',
           }),
         ])
       );
@@ -2373,32 +2653,29 @@
     }
 
     for (const entry of pageEntries) {
-      const isIncome = entry.type === 'income';
+      const legs = acct.resolveLegs(entry);
       const member = getUser(entry.memberId);
       tbody.appendChild(
-        el('tr', {}, [
-          el('td', { style: 'width:52px;font-size:0.69rem;', text: shortDate(new Date(`${entry.date}T00:00:00`)) }),
-          el('td', {}, [
-            el('div', { style: 'font-weight:600;', text: entry.title }),
+        el('tr', { class: 'journal-row' }, [
+          el('td', { class: 'journal-date-cell', text: shortDate(new Date(`${entry.date}T00:00:00`)) }),
+          el('td', { class: 'journal-part-cell' }, [
+            el('div', { class: 'journal-dr-line' }, [
+              el('strong', { text: `${legs.debitAccount}` }),
+              el('span', { class: 'journal-dr-tag', text: 'Dr.' }),
+            ]),
+            el('div', { class: 'journal-cr-line', text: `To ${legs.creditAccount}` }),
             el('div', {
-              class: 'muted-text',
-              style: 'font-size:0.67rem;',
-              text: `${entry.category} · ${member.name}${entry.notes ? ' · ' + entry.notes : ''}`,
+              class: 'muted-text journal-narration',
+              text: `${entry.title || 'Journal entry'} · ${member.name}${entry.notes ? ' · ' + entry.notes : ''}`,
             }),
           ]),
-          el('td', {
-            class: `num-col ${isIncome ? 'ink-income' : ''}`,
-            text: isIncome ? formatMoney(entry.amount) : '',
-          }),
-          el('td', {
-            class: `num-col ${!isIncome ? 'ink-expense' : ''}`,
-            text: !isIncome ? formatMoney(entry.amount) : '',
-          }),
+          el('td', { class: 'lf-col', text: entry.lf || '' }),
+          el('td', { class: 'num-col journal-amt-dr', text: formatMoney(entry.amount) }),
+          el('td', { class: 'num-col journal-amt-cr', text: formatMoney(entry.amount) }),
           el('td', { class: 'actions-col' }, !canManage(entry) ? [] : [
             el('button', {
               type: 'button',
               class: 'book-link-btn',
-              style: 'padding:1px 4px;font-size:0.65rem;',
               text: 'Edit',
               onclick: () => startEditAccount(entry),
             }),
@@ -2419,24 +2696,27 @@
   }
 
   function startEditAccount(entry) {
+    const legs = window.CGAccounting.resolveLegs(entry);
+    setBookTab('journal');
     $('#account-edit-id').value = entry.id;
-    $('#account-form-heading').textContent = 'Edit entry';
+    $('#account-form-heading').textContent = 'Edit journal entry';
     $('#account-submit-btn').textContent = 'Save';
     $('#account-cancel-edit-btn').classList.remove('hidden');
-    $('#acc-type').value = entry.type;
+    $('#acc-debit').value = legs.debitAccount;
+    $('#acc-credit').value = legs.creditAccount;
+    $('#acc-lf').value = entry.lf || '';
     $('#acc-amount').value = entry.amount;
     $('#acc-title').value = entry.title;
-    $('#acc-category').value = entry.category;
     $('#acc-date').value = entry.date;
     $('#acc-member').value = entry.memberId;
     $('#acc-notes').value = entry.notes || '';
-    $('#acc-title').focus();
+    $('#acc-debit').focus();
   }
 
   function resetAccountForm() {
     $('#account-edit-id').value = '';
-    $('#account-form-heading').textContent = 'New entry';
-    $('#account-submit-btn').textContent = 'Add entry';
+    $('#account-form-heading').textContent = 'New journal entry';
+    $('#account-submit-btn').textContent = 'Post entry';
     $('#account-cancel-edit-btn').classList.add('hidden');
     $('#account-form').reset();
     $('#acc-date').value = isoDate(new Date());
@@ -2459,23 +2739,71 @@
   }
 
   // =====================================================
-  // USER-REARRANGEABLE WORKSPACE (GRID DRAG + FREE DRAG/RESIZE)
+  // USER-REARRANGEABLE WORKSPACE (SECTIONS, COLLAPSE, ADAPTIVE GRID)
   // =====================================================
   function saveLayout() {
-    localStorage.setItem('cg_layout_v5', JSON.stringify(layoutState));
+    localStorage.setItem('cg_layout_v6', JSON.stringify(layoutState));
   }
 
   const DESK_PRESETS = {
-    focus: ['stickies', 'whiteboard', 'discussion', 'book'],
-    planner: ['stickies', 'todos', 'book', 'schedule', 'kpis'],
+    work: ['todos', 'kpis', 'schedule'],
+    create: ['stickies', 'whiteboard', 'workflow', 'files', 'pool'],
+    talk: ['discussion', 'meeting'],
+    accounts: ['book'],
     full: Object.keys(WIDGET_LABELS),
   };
 
-  function applyDeskPreset(presetName) {
-    CG.setView?.('board');
-    const keep = new Set(DESK_PRESETS[presetName] || DESK_PRESETS.full);
+  const SECTION_META = {
+    work: { label: 'Work', hint: 'Overview, to-dos & calendar' },
+    create: { label: 'Create', hint: 'Notes, whiteboard, workflow & files' },
+    talk: { label: 'Talk', hint: 'Discussion & meetings' },
+    accounts: { label: 'Accounts', hint: 'Account book & ledgers' },
+    full: { label: 'All panels', hint: 'Every panel on the board' },
+  };
+
+  const PRESET_ALIASES = { focus: 'create', planner: 'work' };
+
+  function normalizePreset(name) {
+    if (PRESET_ALIASES[name]) return PRESET_ALIASES[name];
+    return DESK_PRESETS[name] ? name : 'work';
+  }
+
+  function applyDeskPreset(presetName, { switchView = false } = {}) {
+    const name = normalizePreset(presetName);
+    const keep = new Set(DESK_PRESETS[name]);
     layoutState.hiddenWidgets = Object.keys(WIDGET_LABELS).filter((id) => !keep.has(id));
-    layoutState.preset = presetName;
+    layoutState.preset = name;
+    saveLayout();
+    const onDesk = document.body.classList.contains('view-desk');
+    if (switchView || !onDesk) {
+      CG.setView?.('board');
+    } else {
+      CG.setDeskSection?.(name);
+    }
+    applyLayout();
+  }
+
+  function toggleWidgetCollapsed(widgetId, forceCollapsed) {
+    const set = new Set(layoutState.collapsedWidgets || []);
+    const next = typeof forceCollapsed === 'boolean' ? forceCollapsed : !set.has(widgetId);
+    if (next) set.add(widgetId);
+    else set.delete(widgetId);
+    layoutState.collapsedWidgets = Array.from(set);
+    saveLayout();
+    applyLayout();
+  }
+
+  function toggleAllCollapsed() {
+    const hidden = new Set(layoutState.hiddenWidgets || []);
+    const collapsed = new Set(layoutState.collapsedWidgets || []);
+    const visibleIds = Object.keys(WIDGET_LABELS).filter((id) => id !== 'book' && !hidden.has(id));
+    const anyExpanded = visibleIds.some((id) => !collapsed.has(id));
+    if (anyExpanded) {
+      visibleIds.forEach((id) => collapsed.add(id));
+    } else {
+      visibleIds.forEach((id) => collapsed.delete(id));
+    }
+    layoutState.collapsedWidgets = Array.from(collapsed);
     saveLayout();
     applyLayout();
   }
@@ -2496,8 +2824,21 @@
     );
   }
 
+  function currentBoardSection() {
+    const hiddenSet = new Set(layoutState.hiddenWidgets || []);
+    if (hiddenSet.size === 0) return 'full';
+    const allIds = Object.keys(WIDGET_LABELS);
+    return (
+      Object.entries(DESK_PRESETS).find(([, keep]) => {
+        const keepSet = new Set(keep);
+        return allIds.every((id) => keepSet.has(id) === !hiddenSet.has(id));
+      })?.[0] || ''
+    );
+  }
+
   function renderDeskDock() {
     const hiddenSet = new Set(layoutState.hiddenWidgets || []);
+    const onDesk = document.body.classList.contains('view-desk');
     const dockPills = $('#dock-hidden-pills');
     if (dockPills) {
       dockPills.innerHTML = '';
@@ -2508,23 +2849,18 @@
           'aria-haspopup': 'menu',
           title: 'Choose which panels are on the board',
           icon: 'plus',
-          text: hiddenSet.size ? `Panels (${hiddenSet.size} hidden)` : 'Panels',
+          text: hiddenSet.size ? `Panels (${Object.keys(WIDGET_LABELS).length - hiddenSet.size}/${Object.keys(WIDGET_LABELS).length})` : 'Panels',
           onclick: (e) => openPanelsMenu(e.currentTarget),
         })
       );
     }
 
-    const allIds = Object.keys(WIDGET_LABELS);
-    const activePreset = hiddenSet.size === 0
-      ? 'full'
-      : (Object.entries(DESK_PRESETS).find(([, keep]) => {
-          const keepSet = new Set(keep);
-          return allIds.every((id) => keepSet.has(id) === !hiddenSet.has(id));
-        })?.[0] || '');
+    const activeTab = onDesk ? (CG.getDeskSection?.() || 'full') : currentBoardSection();
 
     $$('.dock-preset-btn[data-preset]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.preset === activePreset);
-      btn.setAttribute('aria-pressed', String(btn.dataset.preset === activePreset));
+      const match = btn.dataset.preset === activeTab;
+      btn.classList.toggle('active', match);
+      btn.setAttribute('aria-selected', String(match));
     });
   }
 
@@ -2565,6 +2901,7 @@
     grid.classList.toggle('free-mode', Boolean(layoutState.freeMode));
     $('#toggle-free-layout-btn').textContent = layoutState.freeMode ? 'Snap to grid' : 'Free layout';
     const hiddenSet = new Set(layoutState.hiddenWidgets || []);
+    const collapsedSet = new Set(layoutState.collapsedWidgets || []);
 
     const widgetsById = new Map();
     $$('.board-widget').forEach((w) => widgetsById.set(w.dataset.widgetId, w));
@@ -2584,9 +2921,9 @@
       if (!placed) $('#col-center').appendChild(w);
     }
 
-    // Apply size presets, visibility, or free-mode coords
+    // Apply size presets, visibility, collapse state, or free-mode coords
     for (const [id, w] of widgetsById.entries()) {
-      w.classList.remove('widget-compact', 'widget-expanded', 'free-item', 'widget-removed');
+      w.classList.remove('widget-compact', 'widget-expanded', 'free-item', 'widget-removed', 'widget-collapsed');
       w.style.left = '';
       w.style.top = '';
       w.style.width = '';
@@ -2594,6 +2931,16 @@
 
       if (hiddenSet.has(id)) {
         w.classList.add('widget-removed');
+      }
+      const isCollapsed = id !== 'book' && collapsedSet.has(id);
+      if (isCollapsed) {
+        w.classList.add('widget-collapsed');
+      }
+      const collapseBtn = w.querySelector('.panel-collapse-btn');
+      if (collapseBtn) {
+        collapseBtn.setAttribute('aria-expanded', String(!isCollapsed));
+        collapseBtn.title = isCollapsed ? `Expand ${WIDGET_LABELS[id] || id}` : `Collapse ${WIDGET_LABELS[id] || id}`;
+        collapseBtn.replaceChildren(CGUI.icon(isCollapsed ? 'chevronDown' : 'chevronUp', 16));
       }
 
       if (layoutState.freeMode) {
@@ -2610,6 +2957,36 @@
         if (sz === 'compact') w.classList.add('widget-compact');
         else if (sz === 'expanded') w.classList.add('widget-expanded');
       }
+    }
+
+    // Hide empty columns when arranged in grid mode so sections fill cleanly
+    let activeCols = 0;
+    for (const colName of ['left', 'center', 'right']) {
+      const colEl = $(`#col-${colName}`);
+      if (!colEl) continue;
+      const hasVisible = !layoutState.freeMode && Boolean(colEl.querySelector('.board-widget:not(.widget-removed)'));
+      colEl.classList.toggle('col-empty', !layoutState.freeMode && !hasVisible);
+      if (hasVisible) activeCols += 1;
+    }
+    const section = currentBoardSection();
+    grid.dataset.cols = layoutState.freeMode ? '3' : String(Math.max(1, activeCols));
+    grid.dataset.section = section || 'custom';
+
+    const secTitle = $('#board-section-title');
+    const secHint = $('#board-section-hint');
+    if (secTitle && secHint) {
+      const meta = SECTION_META[section];
+      const visibleCount = Object.keys(WIDGET_LABELS).length - hiddenSet.size;
+      secTitle.textContent = meta ? meta.label : 'Custom';
+      secHint.textContent = meta ? meta.hint : `${visibleCount} panel${visibleCount === 1 ? '' : 's'} shown`;
+    }
+
+    const collapseAllBtn = $('#collapse-all-btn');
+    if (collapseAllBtn) {
+      const collapsible = Object.keys(WIDGET_LABELS).filter((id) => id !== 'book' && !hiddenSet.has(id));
+      const anyOpen = collapsible.some((id) => !collapsedSet.has(id));
+      collapseAllBtn.classList.toggle('hidden', collapsible.length < 2);
+      collapseAllBtn.replaceChildren(CGUI.icon(anyOpen ? 'chevronUp' : 'chevronDown', 16), document.createTextNode(anyOpen ? 'Collapse all' : 'Expand all'));
     }
 
     renderWidgetToggles();
@@ -2823,7 +3200,14 @@
   function revealPanel(id) {
     if (maximizedId && maximizedId !== id) setMaximized('');
     const onDesk = document.body.classList.contains('view-desk');
-    if (!onDesk && (layoutState.hiddenWidgets || []).includes(id)) toggleWidgetVisibility(id, true);
+    if (!onDesk) {
+      if ((layoutState.hiddenWidgets || []).includes(id)) {
+        const sec = ['work', 'create', 'talk', 'accounts'].find((s) => DESK_PRESETS[s].includes(id));
+        if (sec) applyDeskPreset(sec, { switchView: true });
+        else toggleWidgetVisibility(id, true);
+      }
+      if ((layoutState.collapsedWidgets || []).includes(id)) toggleWidgetCollapsed(id, false);
+    }
     if (id === 'book') setBookCoverOpen(true);
     else setWidgetCoverClosed(id, false);
     const widget = $(`.board-widget[data-widget-id="${id}"]`);
@@ -2842,12 +3226,14 @@
     const size = layoutState.sizes?.[id] || 'normal';
     const isMax = maximizedId === id;
     const isBook = id === 'book';
+    const isCollapsed = (layoutState.collapsedWidgets || []).includes(id);
     const onDesk = document.body.classList.contains('view-desk');
     const canArrange = !layoutState.freeMode && !isMax && !onDesk;
     CGUI.menu(
       anchor,
       [
         isBook ? null : { label: isMax ? 'Exit full screen' : 'Full screen', icon: isMax ? 'shrink' : 'expand', onSelect: () => setMaximized(isMax ? '' : id) },
+        isBook || isMax || onDesk ? null : { label: isCollapsed ? 'Expand panel' : 'Collapse panel', icon: isCollapsed ? 'chevronDown' : 'chevronUp', onSelect: () => toggleWidgetCollapsed(id) },
         ...(canArrange
           ? [
               isBook ? null : { label: size === 'compact' ? 'Standard height' : 'Compact height', icon: 'swap', onSelect: () => setPanelSize(id, size === 'compact' ? 'normal' : 'compact') },
@@ -2883,6 +3269,19 @@
       const id = widget.dataset.widgetId;
       const grip = widget.querySelector('.drag-grip');
       const actionsBar = widget.querySelector('.widget-actions') || widget.querySelector('.book-header-controls');
+
+      if (actionsBar && id !== 'book' && !actionsBar.querySelector('.panel-collapse-btn')) {
+        actionsBar.appendChild(
+          el('button', {
+            type: 'button',
+            class: 'icon-btn panel-collapse-btn',
+            title: `Collapse ${WIDGET_LABELS[id] || id}`,
+            'aria-expanded': 'true',
+            icon: 'chevronUp',
+            onclick: () => toggleWidgetCollapsed(id),
+          })
+        );
+      }
 
       if (actionsBar && !actionsBar.querySelector('.panel-menu-btn')) {
         actionsBar.appendChild(
@@ -3238,6 +3637,7 @@
     revealPanel,
     applyTheme,
     applyDeskPreset,
+    syncDock: renderDeskDock,
     openLightbox,
     openWorkspaceModal,
     openInviteModal,
@@ -3839,6 +4239,7 @@
     $$('.dock-preset-btn[data-preset]').forEach((btn) => {
       btn.addEventListener('click', () => applyDeskPreset(btn.dataset.preset));
     });
+    $('#collapse-all-btn')?.addEventListener('click', toggleAllCollapsed);
 
     // Themes & Desk Background
     applyTheme(localStorage.getItem('cg_theme') || 'auto');
@@ -4359,18 +4760,46 @@
       animateBookPageTurn('next');
       renderAccountBook();
     });
+    $$('.book-tab[data-book-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => setBookTab(btn.dataset.bookTab));
+    });
+    $('#ledger-account-filter')?.addEventListener('change', (e) => {
+      ledgerFilterAccount = e.target.value || 'all';
+      renderAccountBook();
+    });
+    $$('.journal-preset-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        $('#acc-debit').value = chip.dataset.dr || '';
+        $('#acc-credit').value = chip.dataset.cr || '';
+        if (chip.dataset.title && !$('#acc-title').value.trim()) {
+          $('#acc-title').value = chip.dataset.title;
+        }
+        $('#acc-amount').focus();
+      });
+    });
     $('#account-cancel-edit-btn').addEventListener('click', resetAccountForm);
     $('#account-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const editId = $('#account-edit-id').value;
       const activeBook = getActiveBook();
+      const debitAccount = $('#acc-debit').value.trim();
+      const creditAccount = $('#acc-credit').value.trim();
+      const narration = $('#acc-title').value.trim() || `${debitAccount} to ${creditAccount}`;
+      const crMeta = window.CGAccounting.classifyAccount(creditAccount);
+      const drMeta = window.CGAccounting.classifyAccount(debitAccount);
+      const derivedType = crMeta.group.includes('income') ? 'income'
+        : drMeta.group.includes('expense') ? 'expense'
+          : 'journal';
       const payload = {
         projectId: activeProjectId,
         bookId: activeBook.id,
-        type: $('#acc-type').value,
+        type: derivedType,
+        debitAccount,
+        creditAccount,
+        lf: $('#acc-lf').value.trim(),
         amount: Number($('#acc-amount').value),
-        title: $('#acc-title').value.trim(),
-        category: $('#acc-category').value.trim() || 'General',
+        title: narration,
+        category: debitAccount.replace(/\s*A\/c$/i, '').slice(0, 40) || 'General',
         date: $('#acc-date').value,
         memberId: $('#acc-member').value,
         notes: $('#acc-notes').value.trim(),
@@ -4378,10 +4807,10 @@
       try {
         if (editId) {
           await api(`/api/accounts/${editId}`, { method: 'PATCH', body: JSON.stringify(payload) });
-          showToast('Entry saved');
+          showToast('Journal entry updated');
         } else {
           await api('/api/accounts', { method: 'POST', body: JSON.stringify(payload) });
-          showToast(`Added to ${activeBook.name}`);
+          showToast(`Posted to ${activeBook.name}`);
         }
         bookPage = 1;
         resetAccountForm();

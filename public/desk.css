@@ -180,7 +180,7 @@ html[data-theme='dark'] .obj-body { filter: brightness(0.9); }
 .view-desk .desk-open.bento-card { padding: 22px; border-radius: 22px; box-shadow: 0 40px 90px -20px rgba(0, 0, 0, 0.5), 0 4px 14px rgba(0, 0, 0, 0.16); }
 .desk-open[data-widget-id='todos'] { --pw: 700px; }
 .desk-open[data-widget-id='schedule'], .desk-open[data-widget-id='meeting'], .desk-open[data-widget-id='kpis'] { --pw: 780px; }
-.desk-open[data-widget-id='book'] { --pw: 900px; }
+.desk-open[data-widget-id='book'] { --pw: 1020px; }
 .desk-open[data-widget-id='whiteboard'] { --pw: min(1160px, calc((100dvh - var(--appbar-h) - 250px) * 900 / 560 + 44px)); }
 .desk-open[data-widget-id='workflow'] { --pw: 1160px; }
 .desk-open:not(.widget-max) :is(.discussion-feed, .sticky-wall-2col, .pad-todo-list, .office-file-list, .schedule-list, .doc-list, .polaroid-grid) { max-height: none; }
@@ -190,14 +190,20 @@ html[data-theme='dark'] .obj-body { filter: brightness(0.9); }
 .view-desk .desk-open .book-with-rail { width: 100%; }
 
 /* ---------- Dock ---------- */
-.dock-tools { display: none; align-items: center; gap: 2px; }
+.dock-tools { display: none; align-items: center; gap: 2px; flex-shrink: 0; }
 .view-desk .dock-tools { display: flex; }
-.view-desk .dock-presets, .view-desk .dock-hidden-pills { display: none; }
-.dock-tool { position: relative; width: 40px; padding: 0; justify-content: center; }
+.view-desk .dock-hidden-pills { display: none; }
+.view-desk .dock-sep-end:has(+ .dock-tools:empty) { display: none; }
+body:not(.view-desk) .dock-sep-end:has(+ .dock-tools + .dock-hidden-pills:empty) { display: none; }
+.dock-tool { position: relative; min-width: 40px; justify-content: center; }
+.dock-tool-labeled { padding: 0 11px; gap: 6px; }
 .dock-tool .desk-person { width: 20px; height: 20px; font-size: 0.5rem; }
 .dock-desk-btn .icon { display: none; }
 .desk-busy .dock-desk-btn { background: var(--accent); color: #fff; }
 .desk-busy .dock-desk-btn .icon { display: block; }
+.obj { transition: opacity 0.28s var(--ease), filter 0.28s var(--ease), transform 0.35s var(--ease); }
+.obj.is-dimmed { opacity: 0.28; filter: saturate(0.6); }
+.obj.is-focused { --up: 8px; }
 
 /* ---------- Portrait and tablet ---------- */
 @media (max-width: 1099px), (max-aspect-ratio: 5/4) {

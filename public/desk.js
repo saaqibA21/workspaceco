@@ -8,11 +8,27 @@
   const still = window.matchMedia('(prefers-reduced-motion: reduce)');
   const EASE = 'cubic-bezier(0.2, 0.85, 0.25, 1)';
 
-  // Objects on the desk, in reading order. Everything else is a button in the dock.
+  // Objects on the desk, in reading order. Everything else is organized by section in the dock.
   const OBJECTS = ['todos', 'stickies', 'whiteboard', 'schedule', 'book', 'discussion'];
   // Smaller things that also do something
   const PROPS = ['shelf', 'plant', 'cup'];
   const TOOLS = ['files', 'pool', 'meeting', 'workflow', 'kpis'];
+  const DESK_SECTIONS = {
+    work: { objects: new Set(['todos', 'schedule', 'plant', 'cup', 'shelf', 'lamp']), tools: ['kpis'] },
+    create: { objects: new Set(['stickies', 'whiteboard', 'pad', 'shelf', 'lamp']), tools: ['files', 'pool', 'workflow'] },
+    talk: { objects: new Set(['discussion', 'shelf', 'lamp']), tools: ['meeting'] },
+    accounts: { objects: new Set(['book', 'shelf', 'lamp']), tools: [] },
+    full: { objects: null, tools: TOOLS },
+  };
+  const TOOL_SHORT = {
+    files: 'Docs',
+    pool: 'Files',
+    meeting: 'Meetings',
+    workflow: 'Workflow',
+    kpis: 'Team',
+  };
+  let deskSection = localStorage.getItem('cg_desk_section') || 'full';
+  if (!DESK_SECTIONS[deskSection]) deskSection = 'full';
   const HINGED = new Set(['stickies', 'book']);
   const buttons = new Map();
   const drawn = new Map();
@@ -243,7 +259,7 @@
     }
     const badges = (id) => (at.get(id) || []).slice(0, 3).map((u) => el('span', { class: 'desk-person', style: `background:${u.color}`, title: `${u.name} is here`, text: u.name.slice(0, 2).toUpperCase() }));
     for (const [id, btn] of buttons) btn.querySelector('.desk-people').replaceChildren(...badges(id));
-    for (const btn of $$('#dock-tools [data-tool]')) btn.querySelector('.desk-people').replaceChildren(...badges(btn.dataset.tool));
+    for (const btn of $$('#dock-tools [data-tool]')) btn.querySelector('.desk-people')?.replaceChildren(...badges(btn.dataset.tool));
   }
 
   // ------------------------------------------------------------------ the brief: what matters now, each part a way in
@@ -362,23 +378,109 @@
     if (!document.hidden) markSeen();
   }
 
+  function hasMovedSpots() {
+    return Object.keys(spots[shape()] || {}).length > 0;
+  }
+
+  function renderSpotlight() {
+    const allowed = DESK_SECTIONS[deskSection]?.objects;
+    for (const obj of $$('#desk-scene .obj')) {
+      const id = obj.dataset.obj;
+      const inSec = !allowed || allowed.has(id);
+      obj.classList.toggle('is-dimmed', Boolean(allowed && !inSec));
+      obj.classList.toggle('is-focused', Boolean(allowed && inSec && id !== 'shelf' && id !== 'lamp'));
+    }
+  }
+
+  function openDeskToolsMenu(anchor) {
+    CGUI.menu(
+      anchor.closest('.desk-dock') || anchor,
+      TOOLS.map((id) => ({
+        label: CG.panelLabels[id],
+        icon: CG.panelIcons[id],
+        checked: openId === id,
+        onSelect: () => (openId === id ? close() : open(id)),
+      })),
+      { label: 'Desk tools' }
+    );
+  }
+
+  function renderDockTools() {
+    const host = $('#dock-tools');
+    if (!host) return;
+    host.innerHTML = '';
+    const secTools = DESK_SECTIONS[deskSection]?.tools || [];
+    if (deskSection === 'full') {
+      host.appendChild(
+        el('button', {
+          type: 'button',
+          class: `dock-preset-btn ${TOOLS.includes(openId) ? 'active' : ''}`,
+          id: 'dock-tools-menu-btn',
+          'aria-haspopup': 'menu',
+          title: 'Docs, files, workflow, meetings and team',
+          icon: 'plus',
+          text: TOOLS.includes(openId) ? TOOL_SHORT[openId] : 'More tools',
+          onclick: (e) => openDeskToolsMenu(e.currentTarget),
+        })
+      );
+    } else {
+      for (const id of secTools) {
+        host.appendChild(
+          el('button', {
+            type: 'button',
+            class: `dock-preset-btn dock-tool dock-tool-labeled ${openId === id ? 'active' : ''}`,
+            'data-tool': id,
+            title: CG.panelLabels[id],
+            'aria-label': CG.panelLabels[id],
+            'aria-pressed': String(openId === id),
+            onclick: () => (openId === id ? close() : open(id)),
+          }, [CGUI.icon(CG.panelIcons[id], 16), el('span', { text: TOOL_SHORT[id] || CG.panelLabels[id] }), el('span', { class: 'desk-people' })])
+        );
+      }
+    }
+    if (hasMovedSpots()) {
+      host.appendChild(
+        el('button', {
+          type: 'button',
+          class: 'dock-preset-btn',
+          id: 'dock-tidy-btn',
+          title: 'Tidy dragged objects back into place',
+          icon: 'undo',
+          text: 'Tidy',
+          onclick: () => { tidyDesk(); CG.showToast('Desk tidied'); },
+        })
+      );
+    }
+  }
+
+  function setDeskSection(name) {
+    deskSection = DESK_SECTIONS[name] ? name : 'full';
+    localStorage.setItem('cg_desk_section', deskSection);
+    renderSpotlight();
+    renderDockTools();
+    renderPeople();
+    CG.syncDock?.();
+  }
+
   function syncChrome() {
     const desk = body.classList.contains('view-desk');
     const back = $('#dock-desk-btn');
+    const boardBtn = $('#dock-board-btn');
     back.classList.toggle('active', desk && !openId);
     back.setAttribute('aria-pressed', String(desk && !openId));
-    for (const btn of $$('#dock-tools [data-tool]')) {
-      btn.classList.toggle('active', btn.dataset.tool === openId);
-      btn.setAttribute('aria-pressed', String(btn.dataset.tool === openId));
-    }
-    $('#dock-board-btn').title = 'Show every panel at once';
+    boardBtn?.classList.toggle('active', !desk);
+    boardBtn?.setAttribute('aria-pressed', String(!desk));
+    renderDockTools();
+    renderSpotlight();
+    if (boardBtn) boardBtn.title = 'Switch to organized board grid';
     $('#desk-home').inert = Boolean(openId);
     $('.skip-link').setAttribute('href', desk ? '#desk-home' : '#workspace-grid');
     CG.setPlace(desk ? openId : '');
+    CG.syncDock?.();
   }
 
-  const focusOf = (id) => buttons.get(id)?.querySelector('.obj-open') || $(`#dock-tools [data-tool="${id}"]`);
-  const sourceOf = (id) => buttons.get(id) || $(`#dock-tools [data-tool="${id}"]`);
+  const focusOf = (id) => buttons.get(id)?.querySelector('.obj-open') || $(`#dock-tools [data-tool="${id}"]`) || $('#dock-tools-menu-btn') || $('#dock-board-btn');
+  const sourceOf = (id) => buttons.get(id) || $(`#dock-tools [data-tool="${id}"]`) || $('#dock-tools-menu-btn') || $('#dock-board-btn');
 
   // Transform that makes the open panel sit exactly over the object it came from
   function overObject(widget, id) {
@@ -545,6 +647,8 @@
     spots = {};
     localStorage.removeItem(SPOTS_KEY);
     placeObjects();
+    renderDockTools();
+    renderPeople();
   }
 
   const css = (node, name) => getComputedStyle(node).getPropertyValue(name).trim();
@@ -592,6 +696,8 @@
         drag.obj.style.removeProperty('--swing');
         spots[shape()] = { ...spots[shape()], [drag.obj.dataset.obj]: drag.now };
         localStorage.setItem(SPOTS_KEY, JSON.stringify(spots));
+        renderDockTools();
+        renderPeople();
         dropped = true;
         setTimeout(() => { dropped = false; }, 0);
       }
@@ -749,12 +855,8 @@
     buttons.get('shelf').querySelector('.obj-body').removeAttribute('aria-hidden');
     setupDragging(scene);
     setupCamera(scene);
-    for (const id of TOOLS) {
-      $('#dock-tools').appendChild(
-        el('button', { type: 'button', class: 'dock-preset-btn dock-tool', 'data-tool': id, title: CG.panelLabels[id], 'aria-label': CG.panelLabels[id], onclick: () => (openId === id ? close() : open(id)) }, [CGUI.icon(CG.panelIcons[id], 18), el('span', { class: 'desk-people' })])
-      );
-    }
-    $('#dock-tools').appendChild(el('button', { type: 'button', class: 'dock-preset-btn', id: 'dock-board-btn', text: 'Board', onclick: () => setView('board') }));
+    renderDockTools();
+    $('#dock-board-btn')?.addEventListener('click', () => setView('board'));
     $('#dock-desk-btn').addEventListener('click', () => {
       if (!body.classList.contains('view-desk')) setView('desk');
       else close();
@@ -771,6 +873,8 @@
 
   CG.setView = setView;
   CG.tidyDesk = tidyDesk;
+  CG.setDeskSection = setDeskSection;
+  CG.getDeskSection = () => deskSection;
   CG.quickNote = (prefill) => { setView('desk'); openSticky(prefill); };
   CG.captureLabel = (value) => KINDS[read(value).type].label;
   CG.buzz = (id) => {

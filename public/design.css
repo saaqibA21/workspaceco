@@ -513,11 +513,14 @@ html[data-desk] .board-widget.has-cover .discussion-header.widget-bar { border-b
 .book-circle-add { border: 1px solid var(--border); font-weight: 400; }
 
 /* ---------- Dock ---------- */
-.desk-dock { padding: 5px; gap: 4px; flex-wrap: nowrap; border-radius: 16px; background: var(--glass) !important; backdrop-filter: saturate(1.6) blur(20px); box-shadow: var(--shadow-float); }
-.dock-preset-btn { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px; border: 0; border-radius: 11px; font-size: var(--text-sm); font-weight: 600; white-space: nowrap; }
+.desk-dock { max-width: calc(100vw - 16px); overflow-x: auto; scrollbar-width: none; padding: 5px; gap: 4px; flex-wrap: nowrap; border-radius: 16px; background: var(--glass) !important; backdrop-filter: saturate(1.6) blur(20px); box-shadow: var(--shadow-float); }
+.desk-dock::-webkit-scrollbar { display: none; }
+.dock-mode-group, .dock-presets { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.dock-sep { width: 1px; height: 20px; margin: 0 3px; background: var(--border); flex-shrink: 0; }
+.dock-preset-btn { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 13px; border: 0; border-radius: 11px; font-size: var(--text-sm); font-weight: 600; white-space: nowrap; flex-shrink: 0; }
 .dock-preset-btn:hover { background: var(--hover); }
 .dock-preset-btn.active { background: var(--press); color: var(--text); }
-.dock-hidden-pills { padding-left: 4px; }
+.dock-hidden-pills { padding-left: 0; flex-shrink: 0; }
 
 /* ---------- Menus, dialogs, toasts ---------- */
 .pop-menu { position: fixed; z-index: 700; min-width: 214px; max-height: 70vh; overflow-y: auto; padding: 6px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); color: var(--text); box-shadow: var(--shadow-float); transform-origin: top right; animation: pop-in 0.14s var(--ease); }
@@ -858,3 +861,261 @@ button.todo-title:hover { text-decoration: underline; text-decoration-color: col
 .mention-list li[aria-selected='true'] { background: var(--hover); }
 .brief.done-step { opacity: 0.6; text-decoration: line-through; }
 .brief-lead { align-self: center; margin-right: 4px; font-size: 0.9375rem; font-weight: 600; }
+
+/* ---------- Organized sections & adaptive board ---------- */
+.view-desk .board-section-bar { display: none; }
+.board-section-bar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 4px;
+}
+.board-section-info { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.board-section-info strong { font-family: var(--font-display); font-size: 1.25rem; font-weight: 700; letter-spacing: -0.02em; }
+.board-section-info .muted-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-section-controls { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.board-section-controls .btn.hidden { display: none; }
+
+.grid-column.col-empty { display: none; }
+@media (min-width: 861px) {
+  .workspace-grid[data-cols='1'] { grid-template-columns: minmax(0, 1080px); max-width: 1120px; justify-content: center; }
+  .workspace-grid[data-cols='1'] .grid-column { grid-column: auto !important; display: flex !important; flex-direction: column; width: 100%; min-width: 0; }
+  .workspace-grid[data-cols='2'] { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 1480px; }
+  .workspace-grid[data-cols='2'] #col-right { grid-column: auto; display: flex; flex-direction: column; }
+}
+@media (min-width: 1241px) {
+  .workspace-grid[data-cols='3'] { grid-template-columns: minmax(300px, 1fr) minmax(400px, 1.35fr) minmax(350px, 1.15fr); }
+}
+
+.board-widget.widget-collapsed:not(.desk-open):not(.widget-max) { gap: 0; }
+.board-widget.widget-collapsed:not(.desk-open):not(.widget-max) > :not(.widget-bar):not(.widget-front-cover) { display: none !important; }
+.board-widget.widget-collapsed:not(.desk-open):not(.widget-max) .widget-bar { border-bottom: 0 !important; padding-bottom: 0; }
+.board-widget.board-center-discussion.widget-collapsed:not(.desk-open):not(.widget-max) .discussion-header { padding: 14px 16px; }
+.desk-open .panel-collapse-btn, .widget-max .panel-collapse-btn { display: none; }
+.panel-collapse-btn .icon { transition: transform 0.15s var(--ease); }
+
+@media (max-width: 640px) {
+  .dock-preset-btn { padding: 0 10px; font-size: 0.78rem; }
+  .board-section-info { flex-direction: column; gap: 1px; }
+}
+
+/* ---------- Double-Entry Accounting Book (Journal, T-Ledgers, Trial Balance, Statements) ---------- */
+.book-view-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(120, 100, 70, 0.12);
+}
+.book-tab {
+  min-height: 30px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  opacity: 0.78;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.book-tab:hover { opacity: 1; background: rgba(120, 100, 70, 0.1); }
+.book-tab.active { opacity: 1; background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
+.book-tab-panel.hidden { display: none; }
+.book-tab-panel { display: flex; flex-direction: column; gap: 10px; }
+
+.book-summary-strip { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+
+/* Journal Table */
+.book-widget-shell, .book-with-rail { width: 100%; min-width: 0; }
+.book-tab-panel { min-width: 0; }
+#book-panel-journal .book-ruled-area { max-height: 360px; }
+#book-panel-journal .book-margin-line { left: 54px !important; }
+.book-journal-table th:nth-child(1), .book-journal-table td:nth-child(1) { width: 54px !important; vertical-align: top; padding-top: 9px; }
+.book-journal-table th:nth-child(2), .book-journal-table td:nth-child(2) { width: auto !important; padding-left: 10px; }
+.book-journal-table th:nth-child(3), .book-journal-table td:nth-child(3) { width: 42px !important; text-align: center; font-size: var(--text-xs); opacity: 0.75; vertical-align: top; padding-top: 9px; }
+.book-journal-table th:nth-child(4), .book-journal-table td:nth-child(4),
+.book-journal-table th:nth-child(5), .book-journal-table td:nth-child(5) { width: 84px !important; text-align: right; }
+.book-journal-table td.journal-amt-dr { vertical-align: top; padding-top: 9px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.book-journal-table td.journal-amt-cr { vertical-align: middle; padding-top: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.book-journal-table th:nth-child(6), .book-journal-table td.actions-col {
+  width: 68px !important;
+  padding: 6px 2px !important;
+  text-align: right;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.book-journal-table td.actions-col > button {
+  position: static !important;
+  transform: none !important;
+  background: transparent !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+  opacity: 0.72;
+}
+.book-journal-table tr:hover td.actions-col > button,
+.book-journal-table td.actions-col:focus-within > button { opacity: 1; }
+.journal-dr-line { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: var(--text-sm); }
+.journal-dr-tag { font-size: 0.7rem; font-weight: 700; opacity: 0.72; }
+.journal-cr-line { padding-left: 16px; margin-top: 2px; font-size: var(--text-sm); font-weight: 500; }
+.journal-narration { margin-top: 2px; font-size: 0.7rem !important; }
+
+.journal-quick-presets { display: flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
+.journal-preset-chip {
+  padding: 2px 8px;
+  border: 1px solid var(--book-line);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font-size: 0.68rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.journal-preset-chip:hover { background: rgba(120, 100, 70, 0.14); }
+.book-form-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.journal-form-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.journal-form-grid .span-2 { grid-column: span 2; }
+@media (max-width: 640px) {
+  .book-summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .journal-form-grid { grid-template-columns: 1fr 1fr; }
+  .journal-form-grid .span-2, .journal-form-grid > .btn { grid-column: 1 / -1; }
+  .book-journal-table td.actions-col { position: static; width: auto !important; }
+}
+
+/* Ledger T-Accounts (matching Dr. | Account | Cr.) */
+.ledger-toolbar, .tb-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ledger-toolbar select { min-height: 32px; font-size: var(--text-sm); max-width: 240px; }
+.t-accounts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: none;
+  overflow: visible;
+}
+.t-account-card {
+  flex: 0 0 auto;
+  border: 1px solid var(--book-line);
+  border-radius: 10px;
+  background: var(--book-paper);
+  overflow: visible;
+}
+.t-account-title {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  padding: 7px 12px;
+  background: rgba(120, 100, 70, 0.08);
+  border-bottom: 1px solid var(--book-line);
+  border-radius: 9px 9px 0 0;
+  font-size: var(--text-sm);
+  text-align: center;
+}
+.t-side-tag { font-weight: 700; font-size: var(--text-xs); opacity: 0.78; }
+.t-account-scroll { overflow-x: auto; }
+.t-account-table {
+  width: 100%;
+  min-width: 540px;
+  border-collapse: collapse;
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+}
+.t-account-table th, .t-account-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--book-line);
+  text-align: left;
+  vertical-align: middle;
+}
+.t-account-table thead th { font-size: 0.7rem; font-weight: 700; background: rgba(120, 100, 70, 0.04); }
+.t-account-table .t-split-start { border-left: 2px solid var(--book-line); }
+.t-account-table .t-date { width: 64px; white-space: nowrap; font-size: 0.7rem; opacity: 0.85; }
+.t-account-table .t-jf { width: 32px; text-align: center; opacity: 0.7; }
+.t-account-table .num-col { width: 76px; text-align: right; white-space: nowrap; }
+.t-account-table .t-bal-line { font-style: italic; font-weight: 600; opacity: 0.82; }
+.t-account-table .t-total-row td {
+  font-weight: 700;
+  border-top: 1.5px solid var(--book-line);
+  border-bottom: 3px double var(--book-line);
+  background: rgba(120, 100, 70, 0.05);
+}
+
+/* Trial Balance */
+.tb-status-pill {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  background: var(--secondary);
+}
+.tb-status-pill.is-balanced { background: color-mix(in srgb, #16a34a 16%, transparent); color: #15803d; }
+.tb-status-pill.is-unbalanced { background: var(--expense-bg); color: var(--expense); }
+.tb-ruled-area { max-height: none; overflow: visible; }
+.tb-table th:nth-child(1), .tb-table td:nth-child(1) { width: auto !important; padding-left: 8px; }
+.tb-table th:nth-child(2), .tb-table td:nth-child(2) { width: 52px !important; text-align: center; }
+.tb-table th:nth-child(3), .tb-table td:nth-child(3),
+.tb-table th:nth-child(4), .tb-table td:nth-child(4) { width: 102px !important; text-align: right; font-variant-numeric: tabular-nums; }
+.tb-account-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.tb-account-link:hover { text-decoration: underline; color: var(--accent); }
+.tb-total-row td {
+  font-weight: 700;
+  border-top: 1.5px solid var(--book-line);
+  border-bottom: 3px double var(--book-line);
+  background: rgba(120, 100, 70, 0.06);
+}
+
+/* Financial Statements (Trading & P&L, Balance Sheet, Cash Flow) */
+.statements-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  align-items: start;
+  gap: 10px;
+  max-height: none;
+  overflow: visible;
+}
+.stmt-card {
+  flex: 0 0 auto;
+  border: 1px solid var(--book-line);
+  border-radius: 12px;
+  background: var(--book-paper);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.stmt-head {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: #fff;
+}
+.stmt-head strong { font-size: 0.84rem; line-height: 1.25; }
+.stmt-head span { font-size: 0.7rem; opacity: 0.9; }
+.stmt-pnl .stmt-head { background: #e8b949; color: #2b2104; }
+.stmt-bs .stmt-head { background: #4c82bf; }
+.stmt-cf .stmt-head { background: #4b946a; }
+.stmt-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 5px; font-size: 0.78rem; }
+.stmt-subhead { margin-top: 6px; font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.65; }
+.stmt-subhead:first-child { margin-top: 0; }
+.stmt-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.stmt-row strong { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.stmt-row.stmt-total { padding-top: 5px; margin-top: 2px; border-top: 1px solid var(--book-line); font-weight: 700; }
+.stmt-row.stmt-grand { padding-top: 6px; margin-top: 4px; border-top: 1.5px solid var(--book-line); border-bottom: 3px double var(--book-line); padding-bottom: 4px; font-weight: 700; }
